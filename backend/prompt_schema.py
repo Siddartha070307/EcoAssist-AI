@@ -14,6 +14,11 @@ Rules:
 - Do not include markdown fences or extra keys."""
 
 
+IMAGE_USER_PROMPT = (
+    "Analyze this image and return ONLY valid JSON matching the required schema."
+)
+
+
 def build_user_prompt(text: str) -> str:
     """Format the input text for the analysis prompt."""
     return f"Analyze the following text:\n\n{text}"

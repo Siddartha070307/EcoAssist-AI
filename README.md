@@ -40,7 +40,7 @@ curl http://localhost:8000/health
 # {"status":"ok"}
 ```
 
-By default, `MOCK_MODE=true` in `backend/.env` returns fixed JSON with `"source": "mock"` without calling an LLM. Set `MOCK_MODE=false` and fill in `PRIMARY_*` and `FALLBACK_*` values in `backend/.env` to call live OpenAI-compatible endpoints.
+By default, `MOCK_MODE=true` in `backend/.env` returns fixed JSON with `"source": "mock"` without calling an LLM. Set `MOCK_MODE=false` and fill in `PRIMARY_*` and `FALLBACK_*` values (including `PRIMARY_VISION_MODEL` and `FALLBACK_VISION_MODEL` for image uploads on `POST /analyze-file`) in `backend/.env` to call live OpenAI-compatible endpoints.
 
 ## 2. Run Frontend
 
