@@ -12,24 +12,14 @@ backend/
   history.py        SQLite conversation persistence (parameterized queries)
   prompt_schema.py  Pydantic schemas and prompt builder
   knowledge.json    5 SAMPLE sustainability entries (empty URLs)
+  watch.py          Read-only SQLite live turn watcher
   test_chat.py      Pytest suite covering all response types & history (mock mode)
 frontend/           Single-page React + Vite UI
 ```
 
-## 1. Run Backend
+## Run Locally (Windows PowerShell)
 
-### macOS / Linux
-
-```bash
-cd backend
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn main:app --reload --port 8000
-```
-
-### Windows (PowerShell)
+### Terminal 1 — Backend (`http://localhost:8000`)
 
 ```powershell
 cd backend
@@ -37,47 +27,29 @@ python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
-uvicorn main:app --reload --port 8000
+python -m uvicorn main:app --reload --port 8000
 ```
+
+*(If `backend/.env` already exists, you can skip `Copy-Item .env.example .env`.)*
 
 Verify the backend:
 
-```bash
+```powershell
 curl http://localhost:8000/health
 # {"status":"ok"}
 ```
 
 By default, `MOCK_MODE=true` in `backend/.env` returns grounded mock responses (`"source": "mock"`) without calling an external LLM. Set `MOCK_MODE=false` and configure `PRIMARY_*` and `FALLBACK_*` values in `backend/.env` to call live OpenAI-compatible endpoints. Adjust `MIN_SCORE` (default `0.12`) to tune TF-IDF retrieval sensitivity.
 
-## 2. Run Tests (Mock Mode)
+### Terminal 2 — Database Watcher
 
 ```powershell
 cd backend
 .\venv\Scripts\Activate.ps1
-pytest
+python watch.py
 ```
 
-## 3. API Endpoints
-
-- `GET /health` -> `{"status": "ok"}`
-- `POST /chat` -> `{"session_id", "question", "concern"}` returning `{type, answer, recommendations, sdgs, sources, suggested_questions, source}`
-- `GET /history/{session_id}` -> all stored turns, oldest first
-- `DELETE /history/{session_id}` -> clears stored turns for the session
-
-## 4. Run Frontend
-
-Open a second terminal:
-
-### macOS / Linux
-
-```bash
-cd frontend
-npm install
-cp .env.example .env
-npm run dev
-```
-
-### Windows (PowerShell)
+### Terminal 3 — Frontend (`http://localhost:5173`)
 
 ```powershell
 cd frontend
@@ -86,7 +58,24 @@ Copy-Item .env.example .env
 npm run dev
 ```
 
+*(If `frontend/.env` already exists, you can skip `Copy-Item .env.example .env`.)*
+
 Open `http://localhost:5173` in your browser.
+
+## Run Tests (Mock Mode)
+
+```powershell
+cd backend
+.\venv\Scripts\Activate.ps1
+pytest
+```
+
+## API Endpoints
+
+- `GET /health` -> `{"status": "ok"}`
+- `POST /chat` -> `{"session_id" (optional), "question", "concern"}` returning `{session_id, turn_id, type, answer, recommendations, sdgs, sources, suggested_questions, source}`
+- `GET /history/{session_id}` -> all stored turns, oldest first
+- `DELETE /history/{session_id}` -> clears stored turns for the session
 
 ## Troubleshooting
 

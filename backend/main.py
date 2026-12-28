@@ -1,6 +1,8 @@
 import re
+import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -135,8 +137,38 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _log_chat_turn(
+    session_id: str,
+    question: str,
+    response: ChatResponse,
+    started_at: float,
+) -> None:
+    now = datetime.now().strftime("%H:%M:%S")
+    short_sid = session_id[:8]
+    clean_q = " ".join(question.split())
+    short_q = clean_q if len(clean_q) <= 60 else f"{clean_q[:57]}..."
+    elapsed_ms = (time.perf_counter() - started_at) * 1000
+    print(
+        f"[{now}] session={short_sid} q={short_q!r} type={response.type} "
+        f"source={response.source} sdgs={response.sdgs} time={elapsed_ms:.1f}ms",
+        flush=True,
+    )
+
+
+def _save_and_log(
+    session_id: str,
+    payload: ChatRequest,
+    response: ChatResponse,
+    started_at: float,
+) -> ChatResponse:
+    saved = save_turn(session_id, payload.question, payload.concern, response)
+    _log_chat_turn(session_id, payload.question, saved, started_at)
+    return saved
+
+
 @app.post("/chat", response_model=ChatResponse)
 async def chat(payload: ChatRequest) -> ChatResponse:
+    started_at = time.perf_counter()
     init_db()
     session_id = payload.session_id or str(uuid.uuid4())
     question = payload.question.strip()
@@ -151,7 +183,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return save_turn(session_id, payload.question, payload.concern, response)
+        return _save_and_log(session_id, payload, response, started_at)
 
     if _is_greeting(question):
         response = ChatResponse(
@@ -163,7 +195,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return save_turn(session_id, payload.question, payload.concern, response)
+        return _save_and_log(session_id, payload, response, started_at)
 
     if _is_empty_or_gibberish(question):
         response = ChatResponse(
@@ -175,7 +207,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return save_turn(session_id, payload.question, payload.concern, response)
+        return _save_and_log(session_id, payload, response, started_at)
 
     history_turns = get_history(session_id)
     prev_question = _previous_user_question(history_turns)
@@ -197,7 +229,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 history_turns=history_turns[-4:],
                 redirect_prefix=redirect_prefix,
             )
-            return save_turn(session_id, payload.question, payload.concern, response)
+            return _save_and_log(session_id, payload, response, started_at)
 
     entries = retriever.retrieve(question, payload.concern, previous_question=prev_question)
 
@@ -222,7 +254,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
                 source="rule",
             )
-        return save_turn(session_id, payload.question, payload.concern, response)
+        return _save_and_log(session_id, payload, response, started_at)
 
     response = await generate_chat_answer(
         question=question,
@@ -230,7 +262,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
         entries=entries,
         history_turns=history_turns[-4:],
     )
-    return save_turn(session_id, payload.question, payload.concern, response)
+    return _save_and_log(session_id, payload, response, started_at)
 
 
 @app.get("/history/{session_id}", response_model=list[HistoryTurn])
