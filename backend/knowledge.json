@@ -1,0 +1,96 @@
+[
+  {
+    "id": "sample-water-01",
+    "topic": "water",
+    "title": "[SAMPLE] Saving Water at Home",
+    "text": "SAMPLE: Reduce daily water use by turning off taps while brushing teeth or washing dishes, fixing dripping faucets promptly, taking shorter showers, and running dishwashers or washing machines only with full loads. Collect rainwater for outdoor plants when possible.",
+    "keywords": [
+      "water",
+      "tap",
+      "faucet",
+      "shower",
+      "leak",
+      "drip",
+      "laundry",
+      "rainwater",
+      "conservation"
+    ],
+    "sdgs": [6, 12],
+    "url": ""
+  },
+  {
+    "id": "sample-electricity-01",
+    "topic": "electricity",
+    "title": "[SAMPLE] Reducing Home Electricity Use",
+    "text": "SAMPLE: Lower electricity consumption by switching to LED bulbs, unplugging idle chargers and electronics, turning off lights when leaving a room, and setting air conditioners or heaters to moderate temperatures. Use natural daylight and cross-ventilation when weather allows.",
+    "keywords": [
+      "electricity",
+      "power",
+      "energy",
+      "led",
+      "lights",
+      "unplug",
+      "appliance",
+      "cooling",
+      "heating"
+    ],
+    "sdgs": [7, 13],
+    "url": ""
+  },
+  {
+    "id": "sample-waste-01",
+    "topic": "waste",
+    "title": "[SAMPLE] Cutting Down Household Waste",
+    "text": "SAMPLE: Minimize household waste by planning meals to avoid food spoilage, carrying reusable shopping bags and water bottles, repairing broken items before replacing them, and composting fruit and vegetable scraps where local composting is available.",
+    "keywords": [
+      "waste",
+      "trash",
+      "garbage",
+      "food waste",
+      "compost",
+      "reusable",
+      "single-use",
+      "repair"
+    ],
+    "sdgs": [12, 11],
+    "url": ""
+  },
+  {
+    "id": "sample-recycling-01",
+    "topic": "recycling",
+    "title": "[SAMPLE] Everyday Recycling Habits",
+    "text": "SAMPLE: Improve recycling quality by rinsing food containers before placing them in recycling bins, flattening cardboard boxes, keeping plastic bags and wet food scraps out of mixed recycling, and checking local collection guidelines for paper, glass, and metal.",
+    "keywords": [
+      "recycling",
+      "recycle",
+      "plastic",
+      "cardboard",
+      "paper",
+      "glass",
+      "metal",
+      "bottles",
+      "bin"
+    ],
+    "sdgs": [12, 11],
+    "url": ""
+  },
+  {
+    "id": "sample-climate-01",
+    "topic": "climate",
+    "title": "[SAMPLE] Lowering Your Everyday Climate Footprint",
+    "text": "SAMPLE: Support climate action in daily life by walking, cycling, or using public transit for short trips, choosing seasonal local foods, eating more plant-based meals, and cutting back on unnecessary electricity and single-use packaging.",
+    "keywords": [
+      "climate",
+      "carbon",
+      "emissions",
+      "footprint",
+      "transit",
+      "walking",
+      "cycling",
+      "plant-based",
+      "warming"
+    ],
+    "sdgs": [13, 7],
+    "url": ""
+  }
+]

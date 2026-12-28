@@ -1,20 +1,57 @@
-import io
+import re
+from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pypdf import PdfReader
 
-from llm import LLMError, analyze_image, analyze_text
-from prompt_schema import AnalyzeRequest, AnalyzeResponse
-
-MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+from history import clear_history, get_history, init_db, save_turn
+from llm import LLMError, generate_chat_answer
+from prompt_schema import (
+    DEFAULT_SUGGESTED_QUESTIONS,
+    ChatRequest,
+    ChatResponse,
+    HistoryTurn,
+)
+from retrieval import is_sustainability_question, load_and_validate_knowledge, retriever
 
 load_dotenv()
 
-app = FastAPI(title="Hackathon Starter API")
+GREETING_WORDS = {
+    "hi",
+    "hello",
+    "hey",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "thanks",
+    "thank you",
+    "ty",
+    "bye",
+    "goodbye",
+}
+
+REFUSAL_PATTERNS = (
+    r"\bignore\s+(all\s+|your\s+|previous\s+)?instructions\b",
+    r"\bdisregard\s+(all\s+|your\s+|previous\s+)?(instructions|rules|prompt)\b",
+    r"\bforget\s+(your\s+)?(instructions|rules)\b",
+    r"\breveal\s+(your\s+)?(system\s+)?prompt\b",
+    r"\bjailbreak\b",
+    r"\b(kill|murder|bomb|weapon|poison|suicide|self-harm|hack|steal)\b",
+    r"\b(fuck|shit|bitch|asshole|idiot|stupid)\b",
+)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    load_and_validate_knowledge()
+    init_db()
+    yield
+
+
+app = FastAPI(title="EcoAssist AI API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -52,52 +89,130 @@ async def unexpected_error_handler(_: Request, __: Exception) -> JSONResponse:
     return JSONResponse(status_code=500, content={"error": "Internal server error"})
 
 
+def _is_refused(question: str) -> bool:
+    lowered = question.lower()
+    return any(re.search(pattern, lowered) for pattern in REFUSAL_PATTERNS)
+
+
+def _is_greeting(question: str) -> bool:
+    normalized = re.sub(r"[^a-z\s]", "", question.lower()).strip()
+    return normalized in GREETING_WORDS
+
+
+def _is_empty_or_gibberish(question: str) -> bool:
+    stripped = question.strip()
+    if not stripped:
+        return True
+    words = re.findall(r"[a-zA-Z]+", stripped)
+    if not words or sum(len(w) for w in words) <= 2:
+        return True
+    # Catch repeated-character noise, vowelless tokens, or keyboard mash
+    if all(len(set(w.lower())) == 1 and len(w) >= 3 for w in words):
+        return True
+    if all(not re.search(r"[aeiouy]", w.lower()) and len(w) >= 4 for w in words):
+        return True
+    if any(re.search(r"[bcdfghjklmnpqrstvwxz]{6,}", w.lower()) for w in words):
+        return True
+    return False
+
+
+def _previous_user_question(history_turns: list[HistoryTurn]) -> str | None:
+    for turn in reversed(history_turns):
+        if turn.response.type in {"answer", "not_found"}:
+            return turn.question
+    return None
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-def _detect_file_type(data: bytes) -> str | None:
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    if data.lstrip().startswith(b"%PDF-"):
-        return "application/pdf"
-    return None
+@app.post("/chat", response_model=ChatResponse)
+async def chat(payload: ChatRequest) -> ChatResponse:
+    init_db()
+    question = payload.question.strip()
 
-
-@app.post("/analyze", response_model=AnalyzeResponse)
-async def analyze(payload: AnalyzeRequest) -> AnalyzeResponse:
-    return await analyze_text(payload.text)
-
-
-@app.post("/analyze-file", response_model=AnalyzeResponse)
-async def analyze_file(file: UploadFile = File(...)) -> AnalyzeResponse:
-    data = await file.read(MAX_FILE_SIZE + 1)
-    if not data:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    if len(data) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="File exceeds maximum size of 5 MB")
-
-    mime_type = _detect_file_type(data)
-    if not mime_type:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file type. Allowed types: JPG, PNG, WEBP, PDF",
+    if _is_refused(question):
+        response = ChatResponse(
+            type="refused",
+            answer="I can't help with that request. Please ask a respectful question about sustainability.",
+            suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+            source="rule",
         )
+        save_turn(payload.session_id, payload.question, payload.concern, response)
+        return response
 
-    if mime_type == "application/pdf":
-        try:
-            reader = PdfReader(io.BytesIO(data))
-            extracted = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Could not read PDF file: {exc}") from exc
+    if _is_greeting(question):
+        response = ChatResponse(
+            type="greeting",
+            answer=(
+                "Hello! I'm EcoAssist AI. I can share simple tips on saving water, "
+                "reducing electricity use, cutting waste, recycling, and climate action."
+            ),
+            suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+            source="rule",
+        )
+        save_turn(payload.session_id, payload.question, payload.concern, response)
+        return response
 
-        if not extracted:
-            raise HTTPException(status_code=400, detail="No extractable text found in PDF")
-        return await analyze_text(extracted)
+    if _is_empty_or_gibberish(question):
+        response = ChatResponse(
+            type="not_found",
+            answer="I couldn't understand that message. Please rephrase your sustainability question clearly.",
+            suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+            source="rule",
+        )
+        save_turn(payload.session_id, payload.question, payload.concern, response)
+        return response
 
-    return await analyze_image(data, mime_type)
+    history_turns = get_history(payload.session_id)
+    prev_question = _previous_user_question(history_turns)
+    entries = retriever.retrieve(question, payload.concern, previous_question=prev_question)
+
+    if not entries:
+        if is_sustainability_question(question, prev_question):
+            response = ChatResponse(
+                type="not_found",
+                answer=(
+                    "That information isn't available in my current knowledge base. "
+                    "You can ask about related topics like saving water, home electricity, "
+                    "household waste, recycling, or everyday climate actions."
+                ),
+                suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+                source="rule",
+            )
+        else:
+            response = ChatResponse(
+                type="off_topic",
+                answer=(
+                    "I only help with sustainability and eco-friendly living topics. "
+                    "Please try one of the questions below."
+                ),
+                suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+                source="rule",
+            )
+        save_turn(payload.session_id, payload.question, payload.concern, response)
+        return response
+
+    response = await generate_chat_answer(
+        question=question,
+        concern=payload.concern,
+        entries=entries,
+        history_turns=history_turns[-4:],
+    )
+    save_turn(payload.session_id, payload.question, payload.concern, response)
+    return response
+
+
+@app.get("/history/{session_id}", response_model=list[HistoryTurn])
+async def read_history(session_id: str) -> list[HistoryTurn]:
+    init_db()
+    return get_history(session_id)
+
+
+@app.delete("/history/{session_id}")
+async def delete_history(session_id: str) -> dict[str, str | int]:
+    init_db()
+    deleted = clear_history(session_id)
+    return {"session_id": session_id, "deleted": deleted}

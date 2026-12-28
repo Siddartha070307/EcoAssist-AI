@@ -1,19 +1,22 @@
-import base64
 import json
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
 from pydantic import ValidationError
 
 from prompt_schema import (
-    IMAGE_USER_PROMPT,
+    DEFAULT_SUGGESTED_QUESTIONS,
     SYSTEM_PROMPT,
-    AnalyzeResponse,
-    LLMOutput,
-    build_user_prompt,
+    ChatResponse,
+    ConcernType,
+    HistoryTurn,
+    KnowledgeEntry,
+    LLMChatOutput,
+    SourceItem,
+    build_chat_prompt,
 )
 
 
@@ -41,12 +44,11 @@ def _get_timeout() -> float:
         return 15.0
 
 
-def _load_provider(prefix: str, vision: bool = False) -> ProviderConfig:
-    model_key = f"{prefix}_VISION_MODEL" if vision else f"{prefix}_MODEL"
+def _load_provider(prefix: str) -> ProviderConfig:
     return ProviderConfig(
         api_url=os.getenv(f"{prefix}_API_URL", "").strip(),
         api_key=os.getenv(f"{prefix}_API_KEY", "").strip(),
-        model=os.getenv(model_key, "").strip(),
+        model=os.getenv(f"{prefix}_MODEL", "").strip(),
     )
 
 
@@ -61,9 +63,10 @@ def _strip_code_fences(raw_text: str) -> str:
 
 async def _call_provider(
     provider: ProviderConfig,
-    user_content: str | list[dict[str, Any]],
+    user_content: str,
     timeout: float,
-) -> LLMOutput:
+    valid_ids: set[str],
+) -> LLMChatOutput:
     if not provider.api_url or not provider.api_key or not provider.model:
         raise LLMError("Provider URL, API key, or model is not configured")
 
@@ -104,32 +107,38 @@ async def _call_provider(
         if not isinstance(content, str) or not content.strip():
             raise LLMError("Empty LLM response")
         parsed = json.loads(_strip_code_fences(content))
-        return LLMOutput.model_validate(parsed)
+        validated = LLMChatOutput.model_validate(parsed)
     except LLMError:
         raise
     except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError, ValidationError) as exc:
         raise LLMError(f"Invalid LLM JSON output: {exc}") from exc
 
+    unknown_ids = [eid for eid in validated.used_ids if eid not in valid_ids]
+    if unknown_ids:
+        raise LLMError(f"Unknown entry IDs returned: {unknown_ids}")
+
+    return validated
+
 
 async def _run_with_fallback(
-    user_content: str | list[dict[str, Any]],
-    vision: bool = False,
-) -> AnalyzeResponse:
+    user_content: str,
+    valid_ids: set[str],
+) -> tuple[LLMChatOutput, Literal["primary", "fallback"]]:
     timeout = _get_timeout()
-    primary = _load_provider("PRIMARY", vision=vision)
-    fallback = _load_provider("FALLBACK", vision=vision)
+    primary = _load_provider("PRIMARY")
+    fallback = _load_provider("FALLBACK")
 
     primary_error: LLMError | None = None
     for _ in range(2):  # Initial attempt + 1 retry
         try:
-            result = await _call_provider(primary, user_content, timeout)
-            return AnalyzeResponse(summary=result.summary, items=result.items, source="primary")
+            result = await _call_provider(primary, user_content, timeout, valid_ids)
+            return result, "primary"
         except LLMError as exc:
             primary_error = exc
 
     try:
-        result = await _call_provider(fallback, user_content, timeout)
-        return AnalyzeResponse(summary=result.summary, items=result.items, source="fallback")
+        result = await _call_provider(fallback, user_content, timeout, valid_ids)
+        return result, "fallback"
     except LLMError as fallback_error:
         raise LLMError(
             f"Primary provider failed after 1 retry ({primary_error}); "
@@ -137,37 +146,67 @@ async def _run_with_fallback(
         ) from fallback_error
 
 
-async def analyze_text(text: str) -> AnalyzeResponse:
-    """Analyze text via mock mode or primary (1 retry) -> fallback LLM wrapper."""
+def _build_mock_response(
+    concern: ConcernType,
+    entries: list[KnowledgeEntry],
+) -> ChatResponse:
+    used = entries[:1]
+    top = used[0]
+    return ChatResponse(
+        type="answer",
+        answer=(
+            f"Based on {top.title}, here is simple guidance for your {concern} question. "
+            f"{top.text}"
+        ),
+        recommendations=[
+            f"Follow the practical steps in {top.title}.",
+            f"Start with one small daily habit related to {top.topic}.",
+            "Check your local utility or municipal sustainability guidelines.",
+        ],
+        sdgs=sorted({sdg for entry in used for sdg in entry.sdgs}),
+        sources=[SourceItem(id=entry.id, title=entry.title, url=entry.url) for entry in used],
+        suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+        source="mock",
+    )
+
+
+async def generate_chat_answer(
+    question: str,
+    concern: ConcernType,
+    entries: list[KnowledgeEntry],
+    history_turns: list[HistoryTurn],
+) -> ChatResponse:
+    """Generate a grounded sustainability answer via mock mode or primary/fallback LLM."""
     if _is_mock_mode():
-        return AnalyzeResponse(
-            summary="Mock analysis completed without calling an external LLM.",
-            items=[
-                f"Input length: {len(text)} characters",
-                "Set MOCK_MODE=false in backend/.env to use live LLM providers",
-            ],
-            source="mock",
+        return _build_mock_response(concern, entries)
+
+    entry_by_id = {entry.id: entry for entry in entries}
+    prompt = build_chat_prompt(question, concern, entries, history_turns)
+    llm_output, provider_source = await _run_with_fallback(prompt, set(entry_by_id.keys()))
+
+    suggestions = llm_output.suggested_questions[:3] or DEFAULT_SUGGESTED_QUESTIONS
+    if not llm_output.found:
+        return ChatResponse(
+            type="not_found",
+            answer=llm_output.answer,
+            recommendations=[],
+            sdgs=[],
+            sources=[],
+            suggested_questions=suggestions,
+            source=provider_source,
         )
 
-    return await _run_with_fallback(build_user_prompt(text), vision=False)
-
-
-async def analyze_image(image_bytes: bytes, mime_type: str) -> AnalyzeResponse:
-    """Analyze an image via mock mode or primary (1 retry) -> fallback vision model."""
-    if _is_mock_mode():
-        return AnalyzeResponse(
-            summary="Mock image analysis completed without calling an external LLM.",
-            items=[
-                f"Image type: {mime_type} ({len(image_bytes)} bytes)",
-                "Set MOCK_MODE=false in backend/.env to use live LLM providers",
-            ],
-            source="mock",
-        )
-
-    encoded = base64.b64encode(image_bytes).decode("ascii")
-    data_url = f"data:{mime_type};base64,{encoded}"
-    user_content: list[dict[str, Any]] = [
-        {"type": "text", "text": IMAGE_USER_PROMPT},
-        {"type": "image_url", "image_url": {"url": data_url}},
-    ]
-    return await _run_with_fallback(user_content, vision=True)
+    deduped_ids = list(dict.fromkeys(llm_output.used_ids))
+    used_entries = [entry_by_id[eid] for eid in deduped_ids]
+    return ChatResponse(
+        type="answer",
+        answer=llm_output.answer,
+        recommendations=llm_output.recommendations[:3],
+        sdgs=sorted({sdg for entry in used_entries for sdg in entry.sdgs}),
+        sources=[
+            SourceItem(id=entry.id, title=entry.title, url=entry.url)
+            for entry in used_entries
+        ],
+        suggested_questions=suggestions,
+        source=provider_source,
+    )
