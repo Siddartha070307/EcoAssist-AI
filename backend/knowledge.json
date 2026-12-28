@@ -1,132 +1,510 @@
 [
-  {
-    "id": "sample-water-01",
-    "topic": "water",
-    "title": "[SAMPLE] Saving Water at Home",
-    "text": "SAMPLE: Reduce daily water use by turning off taps while brushing teeth or washing dishes, fixing dripping faucets promptly, taking shorter showers, and running dishwashers or washing machines only with full loads. Collect rainwater for outdoor plants when possible.",
-    "keywords": [
-      "water",
-      "tap",
-      "faucet",
-      "shower",
-      "leak",
-      "drip",
-      "laundry",
-      "rainwater",
-      "conservation"
-    ],
-    "sdgs": [6, 12],
-    "sdg_weights": [
-      {
-        "sdg": 6,
-        "weight": 70,
-        "reason": "Directly reduces household freshwater demand and waste."
-      },
-      {
-        "sdg": 12,
-        "weight": 30,
-        "reason": "Encourages responsible everyday resource consumption."
-      }
-    ],
-    "url": ""
-  },
-  {
-    "id": "sample-electricity-01",
-    "topic": "electricity",
-    "title": "[SAMPLE] Reducing Home Electricity Use",
-    "text": "SAMPLE: Lower electricity consumption by switching to LED bulbs, unplugging idle chargers and electronics, turning off lights when leaving a room, and setting air conditioners or heaters to moderate temperatures. Use natural daylight and cross-ventilation when weather allows.",
-    "keywords": [
-      "electricity",
-      "power",
-      "energy",
-      "led",
-      "lights",
-      "unplug",
-      "appliance",
-      "cooling",
-      "heating"
-    ],
-    "sdgs": [7, 13],
-    "sdg_weights": [
-      {
-        "sdg": 7,
-        "weight": 65,
-        "reason": "Improves household energy efficiency and reduces electricity demand."
-      },
-      {
-        "sdg": 13,
-        "weight": 35,
-        "reason": "Cuts power-generation emissions linked to climate change."
-      }
-    ],
-    "url": ""
-  },
-  {
-    "id": "sample-waste-01",
-    "topic": "waste",
-    "title": "[SAMPLE] Cutting Down Household Waste",
-    "text": "SAMPLE: Minimize household waste by planning meals to avoid food spoilage, carrying reusable shopping bags and water bottles, repairing broken items before replacing them, and composting fruit and vegetable scraps where local composting is available.",
-    "keywords": [
-      "waste",
-      "trash",
-      "garbage",
-      "food waste",
-      "compost",
-      "reusable",
-      "single-use",
-      "repair"
-    ],
-    "sdgs": [12, 11],
-    "url": ""
-  },
-  {
-    "id": "sample-recycling-01",
-    "topic": "recycling",
-    "title": "[SAMPLE] Everyday Recycling Habits",
-    "text": "SAMPLE: Improve recycling quality by rinsing food containers before placing them in recycling bins, flattening cardboard boxes, keeping plastic bags and wet food scraps out of mixed recycling, and checking local collection guidelines for paper, glass, and metal.",
-    "keywords": [
-      "recycling",
-      "recycle",
-      "plastic",
-      "cardboard",
-      "paper",
-      "glass",
-      "metal",
-      "bottles",
-      "bin"
-    ],
-    "sdgs": [12, 11],
-    "url": ""
-  },
-  {
-    "id": "sample-climate-01",
-    "topic": "climate",
-    "title": "[SAMPLE] Lowering Your Everyday Climate Footprint",
-    "text": "SAMPLE: Support climate action in daily life by walking, cycling, or using public transit for short trips, choosing seasonal local foods, eating more plant-based meals, and cutting back on unnecessary electricity and single-use packaging.",
-    "keywords": [
-      "climate",
-      "carbon",
-      "emissions",
-      "footprint",
-      "transit",
-      "walking",
-      "cycling",
-      "plant-based",
-      "warming"
-    ],
-    "sdgs": [13, 7],
-    "sdg_weights": [
-      {
-        "sdg": 13,
-        "weight": 75,
-        "reason": "Focuses on daily habits that reduce greenhouse gas emissions."
-      },
-      {
-        "sdg": 7,
-        "weight": 25,
-        "reason": "Reinforces lower household energy consumption."
-      }
-    ],
-    "url": ""
-  }
+ {
+  "id": "water-home",
+  "topic": "water",
+  "title": "Saving water at home",
+  "text": "Take shorter showers instead of baths, run dishwashers and washing machines with full loads, use a basin when washing dishes by hand, and turn off the tap while brushing.",
+  "keywords": [
+   "save water",
+   "shower",
+   "tap",
+   "kitchen",
+   "bathroom",
+   "dishes",
+   "laundry"
+  ],
+  "sdgs": [
+   6,
+   12
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 6,
+    "weight": 70,
+    "reason": "Supports sustainable water use"
+   },
+   {
+    "sdg": 12,
+    "weight": 30,
+    "reason": "Encourages responsible use of resources"
+   }
+  ],
+  "url": "https://www.epa.gov/watersense/start-saving"
+ },
+ {
+  "id": "water-leaks",
+  "topic": "water",
+  "title": "Finding and fixing leaks",
+  "text": "Check toilets, taps and showerheads for leaks. A few drops of food colouring in a toilet tank that appear in the bowl after 10 minutes show a leak. Repair or replace worn parts.",
+  "keywords": [
+   "leak",
+   "drip",
+   "faucet",
+   "toilet",
+   "running water",
+   "water bill"
+  ],
+  "sdgs": [
+   6,
+   12
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 6,
+    "weight": 70,
+    "reason": "Supports sustainable water use"
+   },
+   {
+    "sdg": 12,
+    "weight": 30,
+    "reason": "Encourages responsible use of resources"
+   }
+  ],
+  "url": "https://www.epa.gov/watersense/fix-leak-week"
+ },
+ {
+  "id": "water-garden",
+  "topic": "water",
+  "title": "Saving water outdoors",
+  "text": "Water the garden only when and as much as needed, choose drought-resistant plants suited to the local climate, and check irrigation systems work properly.",
+  "keywords": [
+   "garden",
+   "outdoor",
+   "plants",
+   "irrigation",
+   "lawn",
+   "drought"
+  ],
+  "sdgs": [
+   6,
+   12
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 6,
+    "weight": 70,
+    "reason": "Supports sustainable water use"
+   },
+   {
+    "sdg": 12,
+    "weight": 30,
+    "reason": "Encourages responsible use of resources"
+   }
+  ],
+  "url": "https://epa.gov/climate-change/what-you-can-do-about-climate-change-water"
+ },
+ {
+  "id": "water-rain",
+  "topic": "water",
+  "title": "Rainwater harvesting with rain barrels",
+  "text": "Rain barrels collect water from a roof and store it for later use on gardens, lawns or plants. Do not treat stored rainwater as drinking water.",
+  "keywords": [
+   "rainwater",
+   "rain harvesting",
+   "rain barrel",
+   "reuse water",
+   "store water"
+  ],
+  "sdgs": [
+   6,
+   12
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 6,
+    "weight": 70,
+    "reason": "Supports sustainable water use"
+   },
+   {
+    "sdg": 12,
+    "weight": 30,
+    "reason": "Encourages responsible use of resources"
+   }
+  ],
+  "url": "https://www.epa.gov/node/106931"
+ },
+ {
+  "id": "elec-light",
+  "topic": "electricity",
+  "title": "Efficient lighting",
+  "text": "LED bulbs use much less energy and last longer than incandescent bulbs. Switch off lights when leaving a room and use daylight where possible.",
+  "keywords": [
+   "led",
+   "bulb",
+   "lights",
+   "lighting",
+   "power bill"
+  ],
+  "sdgs": [
+   7,
+   13
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 7,
+    "weight": 70,
+    "reason": "Supports efficient and clean energy"
+   },
+   {
+    "sdg": 13,
+    "weight": 30,
+    "reason": "Helps address climate change"
+   }
+  ],
+  "url": "https://www.epa.gov/node/68855"
+ },
+ {
+  "id": "elec-appliance",
+  "topic": "electricity",
+  "title": "Appliances and standby power",
+  "text": "Choose energy-efficient appliances. Devices can draw power even when switched off, so unplug idle chargers or switch off at a power strip.",
+  "keywords": [
+   "appliances",
+   "standby",
+   "charger",
+   "unplug",
+   "power bill",
+   "electricity bill",
+   "energy saving"
+  ],
+  "sdgs": [
+   7,
+   13
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 7,
+    "weight": 70,
+    "reason": "Supports efficient and clean energy"
+   },
+   {
+    "sdg": 13,
+    "weight": 30,
+    "reason": "Helps address climate change"
+   }
+  ],
+  "url": "https://19january2025snapshot.epa.gov/climate-change/what-you-can-do-about-climate-change-energy"
+ },
+ {
+  "id": "elec-renewable",
+  "topic": "electricity",
+  "title": "Renewable and rooftop solar energy",
+  "text": "Renewable power comes from sources such as solar, wind and hydropower. Households can consider rooftop solar or buying green power where it is offered.",
+  "keywords": [
+   "solar",
+   "wind",
+   "renewable",
+   "green energy",
+   "clean energy",
+   "rooftop"
+  ],
+  "sdgs": [
+   7,
+   13
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 7,
+    "weight": 65,
+    "reason": "Supports efficient and clean energy"
+   },
+   {
+    "sdg": 13,
+    "weight": 35,
+    "reason": "Helps address climate change"
+   }
+  ],
+  "url": "https://19january2025snapshot.epa.gov/climate-change/what-you-can-do-about-climate-change-energy"
+ },
+ {
+  "id": "waste-reduce",
+  "topic": "waste",
+  "title": "Reducing and reusing",
+  "text": "The most effective way to cut waste is not to create it. Buy only what you need, reuse and repair items, and carry reusable bags and bottles.",
+  "keywords": [
+   "reduce waste",
+   "reuse",
+   "repair",
+   "single-use",
+   "plastic bags",
+   "garbage",
+   "trash"
+  ],
+  "sdgs": [
+   12,
+   11
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 70,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 11,
+    "weight": 30,
+    "reason": "Helps communities manage their environment"
+   }
+  ],
+  "url": "https://www.epa.gov/node/28537"
+ },
+ {
+  "id": "waste-food",
+  "topic": "waste",
+  "title": "Cutting food waste",
+  "text": "Plan meals, shop with a list, store food properly, use leftovers and donate unused edible food.",
+  "keywords": [
+   "food waste",
+   "leftovers",
+   "meal plan",
+   "donate food"
+  ],
+  "sdgs": [
+   12,
+   13
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 75,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 13,
+    "weight": 25,
+    "reason": "Helps address climate change"
+   }
+  ],
+  "url": "https://www.epa.gov/node/80797"
+ },
+ {
+  "id": "waste-hazard",
+  "topic": "waste",
+  "title": "Household hazardous waste",
+  "text": "Paints, pesticides and strong cleaners can be hazardous. Buy only what you need, store them safely, do not pour them down drains, and use authorised collection points.",
+  "keywords": [
+   "hazardous",
+   "chemicals",
+   "paint",
+   "pesticide",
+   "disposal"
+  ],
+  "sdgs": [
+   12,
+   11
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 60,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 11,
+    "weight": 40,
+    "reason": "Helps communities manage their environment"
+   }
+  ],
+  "url": "https://www.epa.gov/node/35599"
+ },
+ {
+  "id": "recycling-process",
+  "topic": "recycling",
+  "title": "How recycling works",
+  "text": "Recycling has three stages: collecting and sorting used materials, processing them into new products, and buying products with recycled content.",
+  "keywords": [
+   "recycling methods",
+   "process",
+   "steps",
+   "what is recycling"
+  ],
+  "sdgs": [
+   12,
+   11
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 70,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 11,
+    "weight": 30,
+    "reason": "Helps communities manage their environment"
+   }
+  ],
+  "url": "https://epa.gov/recycle/recycling-basics"
+ },
+ {
+  "id": "recycling-materials",
+  "topic": "recycling",
+  "title": "Methods for common materials",
+  "text": "Paper is pulped into new paper. Glass is crushed and melted. Metals are melted and reshaped. Many plastics are shredded, washed and melted into pellets. Rinse containers, and check what your local programme accepts.",
+  "keywords": [
+   "types of recycling",
+   "paper",
+   "plastic",
+   "glass",
+   "metal",
+   "cardboard",
+   "bin"
+  ],
+  "sdgs": [
+   12,
+   11
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 70,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 11,
+    "weight": 30,
+    "reason": "Helps communities manage their environment"
+   }
+  ],
+  "url": "https://www.epa.gov/recycle/how-do-I-recycle-common-recyclables"
+ },
+ {
+  "id": "recycling-compost",
+  "topic": "recycling",
+  "title": "Composting organic waste",
+  "text": "Composting lets microorganisms break down food scraps and garden waste into material that improves soil.",
+  "keywords": [
+   "compost",
+   "organic waste",
+   "food scraps",
+   "wet waste",
+   "recycling methods"
+  ],
+  "sdgs": [
+   12,
+   11
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 70,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 11,
+    "weight": 30,
+    "reason": "Helps communities manage their environment"
+   }
+  ],
+  "url": "https://www.epa.gov/node/80797"
+ },
+ {
+  "id": "recycling-ewaste",
+  "topic": "recycling",
+  "title": "Electronics and batteries",
+  "text": "Keep electronics and batteries out of household bins. Take them to collection points or authorised recyclers.",
+  "keywords": [
+   "e-waste",
+   "electronic waste",
+   "battery",
+   "mobile",
+   "phone",
+   "laptop"
+  ],
+  "sdgs": [
+   12,
+   11
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 12,
+    "weight": 70,
+    "reason": "Encourages responsible use of resources"
+   },
+   {
+    "sdg": 11,
+    "weight": 30,
+    "reason": "Helps communities manage their environment"
+   }
+  ],
+  "url": "https://www.epa.gov/node/278803"
+ },
+ {
+  "id": "climate-causes",
+  "topic": "climate",
+  "title": "Causes of climate change",
+  "text": "Burning coal, oil and gas, cutting down forests and livestock farming add greenhouse gases that trap heat and warm the planet.",
+  "keywords": [
+   "what is climate change",
+   "causes",
+   "global warming",
+   "greenhouse gas",
+   "fossil fuels"
+  ],
+  "sdgs": [
+   13
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 13,
+    "weight": 100,
+    "reason": "Helps address climate change"
+   }
+  ],
+  "url": "https://climate.ec.europa.eu/climate-change/causes-climate-change"
+ },
+ {
+  "id": "climate-effects",
+  "topic": "climate",
+  "title": "Effects of climate change",
+  "text": "Climate change affects temperatures, rainfall and sea levels, with risks to health, farming, water resources, forests, wildlife and coasts.",
+  "keywords": [
+   "effects",
+   "impacts",
+   "sea level",
+   "rainfall",
+   "heat"
+  ],
+  "sdgs": [
+   13
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 13,
+    "weight": 100,
+    "reason": "Helps address climate change"
+   }
+  ],
+  "url": "https://www.epa.gov/node/194437"
+ },
+ {
+  "id": "climate-actions",
+  "topic": "climate",
+  "title": "Personal climate action",
+  "text": "Save energy and water, avoid unnecessary trips, choose efficient appliances, reduce waste and talk about climate change in your community.",
+  "keywords": [
+   "carbon footprint",
+   "reduce emissions",
+   "what can I do",
+   "transport",
+   "travel"
+  ],
+  "sdgs": [
+   13,
+   7
+  ],
+  "sdg_weights": [
+   {
+    "sdg": 13,
+    "weight": 70,
+    "reason": "Helps address climate change"
+   },
+   {
+    "sdg": 7,
+    "weight": 30,
+    "reason": "Supports efficient and clean energy"
+   }
+  ],
+  "url": "https://www.epa.gov/climate-change/what-you-can-do-about-climate-change"
+ }
 ]
