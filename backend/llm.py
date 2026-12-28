@@ -149,15 +149,20 @@ async def _run_with_fallback(
 def _build_mock_response(
     concern: ConcernType,
     entries: list[KnowledgeEntry],
+    redirect_prefix: str | None = None,
 ) -> ChatResponse:
     used = entries[:1]
     top = used[0]
-    return ChatResponse(
-        type="answer",
-        answer=(
+    if redirect_prefix:
+        answer = f"{redirect_prefix}: {top.text}"
+    else:
+        answer = (
             f"Based on {top.title}, here is simple guidance for your {concern} question. "
             f"{top.text}"
-        ),
+        )
+    return ChatResponse(
+        type="answer",
+        answer=answer,
         recommendations=[
             f"Follow the practical steps in {top.title}.",
             f"Start with one small daily habit related to {top.topic}.",
@@ -175,13 +180,19 @@ async def generate_chat_answer(
     concern: ConcernType,
     entries: list[KnowledgeEntry],
     history_turns: list[HistoryTurn],
+    redirect_prefix: str | None = None,
 ) -> ChatResponse:
     """Generate a grounded sustainability answer via mock mode or primary/fallback LLM."""
     if _is_mock_mode():
-        return _build_mock_response(concern, entries)
+        return _build_mock_response(concern, entries, redirect_prefix=redirect_prefix)
 
     entry_by_id = {entry.id: entry for entry in entries}
     prompt = build_chat_prompt(question, concern, entries, history_turns)
+    if redirect_prefix:
+        prompt += (
+            f"\n\nImportant: The user asked how to waste resources. Do NOT explain how to waste. "
+            f"Start your answer with \"{redirect_prefix}\" and explain conservation steps from the entries."
+        )
     llm_output, provider_source = await _run_with_fallback(prompt, set(entry_by_id.keys()))
 
     suggestions = llm_output.suggested_questions[:3] or DEFAULT_SUGGESTED_QUESTIONS
@@ -196,11 +207,15 @@ async def generate_chat_answer(
             source=provider_source,
         )
 
+    answer = llm_output.answer
+    if redirect_prefix and not answer.startswith(redirect_prefix):
+        answer = f"{redirect_prefix}: {answer}"
+
     deduped_ids = list(dict.fromkeys(llm_output.used_ids))
     used_entries = [entry_by_id[eid] for eid in deduped_ids]
     return ChatResponse(
         type="answer",
-        answer=llm_output.answer,
+        answer=answer,
         recommendations=llm_output.recommendations[:3],
         sdgs=sorted({sdg for entry in used_entries for sdg in entry.sdgs}),
         sources=[

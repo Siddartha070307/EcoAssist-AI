@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,6 +22,7 @@ def init_db(db_path: str | None = None) -> None:
             """
             CREATE TABLE IF NOT EXISTS chat_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                turn_id TEXT NOT NULL UNIQUE,
                 session_id TEXT NOT NULL,
                 question TEXT NOT NULL,
                 concern TEXT NOT NULL,
@@ -28,6 +30,14 @@ def init_db(db_path: str | None = None) -> None:
                 timestamp TEXT NOT NULL
             )
             """
+        )
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(chat_history)").fetchall()
+        }
+        if "turn_id" not in columns:
+            conn.execute("ALTER TABLE chat_history ADD COLUMN turn_id TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_history_turn_id ON chat_history (turn_id)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_history_session ON chat_history (session_id, id)"
@@ -41,29 +51,27 @@ def save_turn(
     concern: ConcernType,
     response: ChatResponse,
     db_path: str | None = None,
-) -> HistoryTurn:
-    """Persist a chat turn using parameterized SQLite queries."""
+) -> ChatResponse:
+    """Persist a chat turn once using parameterized SQLite queries and return updated response."""
     path = db_path or get_db_path()
+    turn_id = str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).isoformat()
-    response_json = response.model_dump_json()
+    stored_response = response.model_copy(
+        update={"session_id": session_id, "turn_id": turn_id}
+    )
+    response_json = stored_response.model_dump_json()
 
     with sqlite3.connect(path) as conn:
         conn.execute(
             """
-            INSERT INTO chat_history (session_id, question, concern, response_json, timestamp)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO chat_history (turn_id, session_id, question, concern, response_json, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (session_id, question, concern, response_json, timestamp),
+            (turn_id, session_id, question, concern, response_json, timestamp),
         )
         conn.commit()
 
-    return HistoryTurn(
-        session_id=session_id,
-        question=question,
-        concern=concern,
-        response=response,
-        timestamp=timestamp,
-    )
+    return stored_response
 
 
 def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn]:
@@ -72,7 +80,7 @@ def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn
     with sqlite3.connect(path) as conn:
         rows = conn.execute(
             """
-            SELECT session_id, question, concern, response_json, timestamp
+            SELECT turn_id, session_id, question, concern, response_json, timestamp
             FROM chat_history
             WHERE session_id = ?
             ORDER BY id ASC
@@ -80,16 +88,23 @@ def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn
             (session_id,),
         ).fetchall()
 
-    return [
-        HistoryTurn(
-            session_id=row[0],
-            question=row[1],
-            concern=row[2],
-            response=ChatResponse.model_validate(json.loads(row[3])),
-            timestamp=row[4],
+    turns: list[HistoryTurn] = []
+    for row in rows:
+        turn_id = row[0] or str(uuid.uuid4())
+        parsed_response = ChatResponse.model_validate(json.loads(row[4])).model_copy(
+            update={"session_id": row[1], "turn_id": turn_id}
         )
-        for row in rows
-    ]
+        turns.append(
+            HistoryTurn(
+                turn_id=turn_id,
+                session_id=row[1],
+                question=row[2],
+                concern=row[3],
+                response=parsed_response,
+                timestamp=row[5],
+            )
+        )
+    return turns
 
 
 def clear_history(session_id: str, db_path: str | None = None) -> int:

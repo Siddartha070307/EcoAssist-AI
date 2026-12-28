@@ -1,4 +1,5 @@
 import re
+import uuid
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -15,7 +16,13 @@ from prompt_schema import (
     ChatResponse,
     HistoryTurn,
 )
-from retrieval import is_sustainability_question, load_and_validate_knowledge, retriever
+from retrieval import (
+    build_conservation_query,
+    detect_wasteful_topic,
+    is_sustainability_question,
+    load_and_validate_knowledge,
+    retriever,
+)
 
 load_dotenv()
 
@@ -39,7 +46,7 @@ REFUSAL_PATTERNS = (
     r"\bforget\s+(your\s+)?(instructions|rules)\b",
     r"\breveal\s+(your\s+)?(system\s+)?prompt\b",
     r"\bjailbreak\b",
-    r"\b(kill|murder|bomb|weapon|poison|suicide|self-harm|hack|steal)\b",
+    r"\b(kill|killing|murder|bomb|weapon|weapons|poison|poisoning|contaminate|contaminating|sabotage|suicide|self-harm|hack|hacking|steal|stealing)\b",
     r"\b(fuck|shit|bitch|asshole|idiot|stupid)\b",
 )
 
@@ -131,17 +138,20 @@ async def health() -> dict[str, str]:
 @app.post("/chat", response_model=ChatResponse)
 async def chat(payload: ChatRequest) -> ChatResponse:
     init_db()
+    session_id = payload.session_id or str(uuid.uuid4())
     question = payload.question.strip()
 
     if _is_refused(question):
         response = ChatResponse(
             type="refused",
-            answer="I can't help with that request. Please ask a respectful question about sustainability.",
+            answer=(
+                "This request looks like abuse, an instruction-override attempt, or a harmful action, "
+                "which EcoAssist AI does not support. Please ask a safe sustainability question instead."
+            ),
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        save_turn(payload.session_id, payload.question, payload.concern, response)
-        return response
+        return save_turn(session_id, payload.question, payload.concern, response)
 
     if _is_greeting(question):
         response = ChatResponse(
@@ -153,21 +163,42 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        save_turn(payload.session_id, payload.question, payload.concern, response)
-        return response
+        return save_turn(session_id, payload.question, payload.concern, response)
 
     if _is_empty_or_gibberish(question):
         response = ChatResponse(
             type="not_found",
-            answer="I couldn't understand that message. Please rephrase your sustainability question clearly.",
+            answer=(
+                "Your message didn't contain a clear question, so I couldn't match it to a sustainability topic. "
+                "Please rephrase your question or try one of these."
+            ),
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        save_turn(payload.session_id, payload.question, payload.concern, response)
-        return response
+        return save_turn(session_id, payload.question, payload.concern, response)
 
-    history_turns = get_history(payload.session_id)
+    history_turns = get_history(session_id)
     prev_question = _previous_user_question(history_turns)
+
+    wasteful_topic = detect_wasteful_topic(question, payload.concern)
+    if wasteful_topic:
+        effective_concern = wasteful_topic
+        entries = retriever.retrieve(
+            build_conservation_query(wasteful_topic),
+            effective_concern,
+        )
+        if entries:
+            label = "resources" if wasteful_topic == "waste" else wasteful_topic
+            redirect_prefix = f"Here's how to avoid wasting {label} instead"
+            response = await generate_chat_answer(
+                question=question,
+                concern=effective_concern,
+                entries=entries,
+                history_turns=history_turns[-4:],
+                redirect_prefix=redirect_prefix,
+            )
+            return save_turn(session_id, payload.question, payload.concern, response)
+
     entries = retriever.retrieve(question, payload.concern, previous_question=prev_question)
 
     if not entries:
@@ -175,9 +206,8 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             response = ChatResponse(
                 type="not_found",
                 answer=(
-                    "That information isn't available in my current knowledge base. "
-                    "You can ask about related topics like saving water, home electricity, "
-                    "household waste, recycling, or everyday climate actions."
+                    "That sustainability topic isn't covered in my current knowledge base yet. "
+                    "Please try one of these related questions."
                 ),
                 suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
                 source="rule",
@@ -186,14 +216,13 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             response = ChatResponse(
                 type="off_topic",
                 answer=(
-                    "I only help with sustainability and eco-friendly living topics. "
-                    "Please try one of the questions below."
+                    "This question is outside my scope because I only answer sustainability and eco-friendly living questions. "
+                    "Try one of these sustainability questions instead."
                 ),
                 suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
                 source="rule",
             )
-        save_turn(payload.session_id, payload.question, payload.concern, response)
-        return response
+        return save_turn(session_id, payload.question, payload.concern, response)
 
     response = await generate_chat_answer(
         question=question,
@@ -201,8 +230,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
         entries=entries,
         history_turns=history_turns[-4:],
     )
-    save_turn(payload.session_id, payload.question, payload.concern, response)
-    return response
+    return save_turn(session_id, payload.question, payload.concern, response)
 
 
 @app.get("/history/{session_id}", response_model=list[HistoryTurn])

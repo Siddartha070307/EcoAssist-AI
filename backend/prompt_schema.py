@@ -62,13 +62,15 @@ class KnowledgeEntry(BaseModel):
 class ChatRequest(BaseModel):
     """Incoming payload for POST /chat."""
 
-    session_id: str = Field(..., min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=128)
     question: str = Field(..., min_length=1, max_length=500)
     concern: ConcernType = "general"
 
     @field_validator("session_id")
     @classmethod
-    def clean_session_id(cls, value: str) -> str:
+    def clean_session_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         stripped = value.strip()
         if not stripped:
             raise ValueError("session_id must not be empty")
@@ -84,6 +86,8 @@ class SourceItem(BaseModel):
 class ChatResponse(BaseModel):
     """Response payload for POST /chat."""
 
+    session_id: str = ""
+    turn_id: str = ""
     type: ResponseType
     answer: str
     recommendations: list[str] = Field(default_factory=list)
@@ -96,6 +100,7 @@ class ChatResponse(BaseModel):
 class HistoryTurn(BaseModel):
     """Stored conversation turn returned by GET /history/{session_id}."""
 
+    turn_id: str
     session_id: str
     question: str
     concern: ConcernType

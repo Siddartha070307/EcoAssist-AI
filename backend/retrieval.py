@@ -146,4 +146,47 @@ def is_sustainability_question(question: str, previous_question: str | None = No
     return any(term in text for term in SUSTAINABILITY_TERMS)
 
 
+WASTEFUL_PATTERNS = (
+    r"\bwaste\s+(?:more\s+)?(?:water|electricity|energy|power|food|plastic|paper|resources)\b",
+    r"\b(?:use|consume|burn|spend|create|produce|make|generate|increase)\s+(?:more|extra|excessive)\s+(?:water|electricity|energy|power|waste|trash|garbage|plastic|carbon|emissions|footprint)\b",
+    r"\b(?:how\s+(?:can|do|to)\s+(?:i|we|you)|ways\s+to|tips\s+(?:to|for))\s+(?:waste|use\s+more|burn\s+more|consume\s+more|create\s+more|increase\s+(?:my\s+)?(?:water|electricity|energy|power|waste|carbon|emissions))\b",
+    r"\b(?:leave|keep)\s+(?:the\s+)?(?:tap|faucet|water|shower|lights|ac|air\s+conditioner)\s+(?:running|on)\b",
+    r"\b(?:avoid|stop)\s+recycling\b",
+)
+
+TOPIC_KEYWORDS: list[tuple[ConcernType, tuple[str, ...]]] = [
+    ("water", ("water", "tap", "faucet", "shower", "leak", "rainwater")),
+    ("electricity", ("electricity", "electric", "power", "energy", "light", "lights", "ac", "appliance")),
+    ("recycling", ("recycling", "recycle", "recyclables", "plastic", "cardboard", "paper", "glass")),
+    ("waste", ("waste", "trash", "garbage", "food", "compost", "resources")),
+    ("climate", ("climate", "carbon", "emissions", "footprint")),
+]
+
+
+def detect_wasteful_topic(question: str, concern: ConcernType) -> ConcernType | None:
+    """Return the sustainability topic if the question asks how to waste or overuse resources."""
+    lowered = question.lower()
+    if not any(re.search(pattern, lowered) for pattern in WASTEFUL_PATTERNS):
+        return None
+
+    for topic, words in TOPIC_KEYWORDS:
+        if any(re.search(rf"\b{re.escape(word)}\b", lowered) for word in words):
+            return topic
+
+    return concern if concern != "general" else "water"
+
+
+def build_conservation_query(topic: ConcernType) -> str:
+    """Build a conservation-focused search query for a wasteful question."""
+    conservation_terms = {
+        "water": "water save conserve reduce conservation tap shower leak",
+        "electricity": "electricity energy power save reduce conservation led lights",
+        "waste": "waste reduce cut down reusable compost conservation",
+        "recycling": "recycling recycle save reduce plastic paper glass",
+        "climate": "climate carbon footprint reduce conservation sustainable",
+        "general": "save conserve reduce conservation sustainable tips",
+    }
+    return conservation_terms[topic]
+
+
 retriever = KnowledgeRetriever()
