@@ -1,8 +1,10 @@
+import os
 import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -10,21 +12,32 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from history import clear_history, get_history, init_db, save_turn
-from llm import LLMError, generate_chat_answer
+from history import clear_history, get_history, get_sessions, init_db, save_turn
+from llm import LLMError, classify_and_rewrite, generate_chat_answer
 from prompt_schema import (
     DEFAULT_SUGGESTED_QUESTIONS,
     ChatRequest,
     ChatResponse,
+    ConcernType,
     HistoryTurn,
+    SessionSummary,
 )
 from retrieval import (
     build_conservation_query,
     detect_wasteful_topic,
-    is_sustainability_question,
     load_and_validate_knowledge,
     retriever,
 )
+
+DEFAULT_MISSING_TOPICS_PATH = Path(__file__).parent / "missing_topics.txt"
+TOPIC_SAMPLE_QUESTIONS: dict[ConcernType, str] = {
+    "water": "How can I save water at home?",
+    "electricity": "How can I reduce home electricity use?",
+    "waste": "How can I cut down household waste?",
+    "recycling": "How should I prepare items for recycling?",
+    "climate": "How can I lower my everyday climate footprint?",
+    "general": "How can I live more sustainably at home?",
+}
 
 load_dotenv()
 
@@ -155,6 +168,46 @@ def _log_chat_turn(
     )
 
 
+def _get_weak_score() -> float:
+    raw = os.getenv("WEAK_SCORE", "0.18").strip()
+    try:
+        value = float(raw)
+        return value if value >= 0 else 0.18
+    except ValueError:
+        return 0.18
+
+
+def _log_missing_topic(question: str, concern: ConcernType) -> None:
+    raw_path = os.getenv("MISSING_TOPICS_PATH", str(DEFAULT_MISSING_TOPICS_PATH)).strip()
+    path = Path(raw_path) if raw_path else DEFAULT_MISSING_TOPICS_PATH
+    timestamp = datetime.now(timezone.utc).isoformat()
+    clean_q = " ".join(question.split())
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(f"[{timestamp}] concern={concern} question={clean_q}\n")
+
+
+def _build_not_found_response(
+    question: str,
+    concern: ConcernType,
+    source: str = "rule",
+) -> ChatResponse:
+    closest = retriever.closest_topics(question, concern, limit=3)
+    topic_titles = ", ".join(entry.title for entry in closest)
+    suggested = [
+        TOPIC_SAMPLE_QUESTIONS.get(entry.topic, DEFAULT_SUGGESTED_QUESTIONS[0])
+        for entry in closest
+    ]
+    return ChatResponse(
+        type="not_found",
+        answer=(
+            "This sustainability topic is relevant, but it is not yet covered in my knowledge base. "
+            f"Closest covered topics: {topic_titles}."
+        ),
+        suggested_questions=suggested[:3] or DEFAULT_SUGGESTED_QUESTIONS,
+        source=source,
+    )
+
+
 def _save_and_log(
     session_id: str,
     payload: ChatRequest,
@@ -215,36 +268,33 @@ async def chat(payload: ChatRequest) -> ChatResponse:
     wasteful_topic = detect_wasteful_topic(question, payload.concern)
     if wasteful_topic:
         effective_concern = wasteful_topic
-        entries = retriever.retrieve(
+        scored_entries = retriever.retrieve_with_scores(
             build_conservation_query(wasteful_topic),
             effective_concern,
         )
-        if entries:
+        if scored_entries:
             label = "resources" if wasteful_topic == "waste" else wasteful_topic
             redirect_prefix = f"Here's how to avoid wasting {label} instead"
             response = await generate_chat_answer(
                 question=question,
                 concern=effective_concern,
-                entries=entries,
+                entries=[entry for entry, _ in scored_entries],
                 history_turns=history_turns[-4:],
                 redirect_prefix=redirect_prefix,
+                scores_by_id={entry.id: score for entry, score in scored_entries},
             )
             return _save_and_log(session_id, payload, response, started_at)
 
-    entries = retriever.retrieve(question, payload.concern, previous_question=prev_question)
+    scored_entries = retriever.retrieve_with_scores(
+        question, payload.concern, previous_question=prev_question
+    )
+    top_score = scored_entries[0][1] if scored_entries else 0.0
 
-    if not entries:
-        if is_sustainability_question(question, prev_question):
-            response = ChatResponse(
-                type="not_found",
-                answer=(
-                    "That sustainability topic isn't covered in my current knowledge base yet. "
-                    "Please try one of these related questions."
-                ),
-                suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
-                source="rule",
-            )
-        else:
+    if not scored_entries or top_score < _get_weak_score():
+        is_sust, rewritten = await classify_and_rewrite(
+            question, payload.concern, previous_question=prev_question
+        )
+        if not is_sust:
             response = ChatResponse(
                 type="off_topic",
                 answer=(
@@ -254,15 +304,41 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
                 source="rule",
             )
+            return _save_and_log(session_id, payload, response, started_at)
+
+        if rewritten:
+            rewritten_scored = retriever.retrieve_with_scores(
+                rewritten, payload.concern, previous_question=prev_question
+            )
+            merged: dict[str, tuple] = {entry.id: (entry, score) for entry, score in scored_entries}
+            for entry, score in rewritten_scored:
+                prev = merged.get(entry.id)
+                if prev is None or score > prev[1]:
+                    merged[entry.id] = (entry, score)
+            scored_entries = sorted(merged.values(), key=lambda item: item[1], reverse=True)[:4]
+
+    if not scored_entries:
+        _log_missing_topic(question, payload.concern)
+        response = _build_not_found_response(question, payload.concern, source="rule")
         return _save_and_log(session_id, payload, response, started_at)
 
     response = await generate_chat_answer(
         question=question,
         concern=payload.concern,
-        entries=entries,
+        entries=[entry for entry, _ in scored_entries],
         history_turns=history_turns[-4:],
+        scores_by_id={entry.id: score for entry, score in scored_entries},
     )
+    if response.type == "not_found":
+        _log_missing_topic(question, payload.concern)
+        response = _build_not_found_response(question, payload.concern, source=response.source)
     return _save_and_log(session_id, payload, response, started_at)
+
+
+@app.get("/sessions", response_model=list[SessionSummary])
+async def read_sessions() -> list[SessionSummary]:
+    init_db()
+    return get_sessions()
 
 
 @app.get("/history/{session_id}", response_model=list[HistoryTurn])

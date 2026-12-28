@@ -5,15 +5,18 @@ from fastapi.testclient import TestClient
 
 import llm
 from main import app
-from prompt_schema import LLMChatOutput
+from prompt_schema import KnowledgeEntry, LLMChatOutput, LLMClassifyOutput
+from retrieval import calculate_sdg_breakdown
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     db_file = tmp_path / "test_ecoassist.db"
+    missing_file = tmp_path / "missing_topics.txt"
     monkeypatch.setenv("MOCK_MODE", "true")
     monkeypatch.setenv("MIN_SCORE", "0.12")
     monkeypatch.setenv("DB_PATH", str(db_file))
+    monkeypatch.setenv("MISSING_TOPICS_PATH", str(missing_file))
     with TestClient(app) as test_client:
         yield test_client
 
@@ -119,6 +122,8 @@ def test_answer_followup_and_history(client):
     assert uuid.UUID(first_data["turn_id"])
     assert len(first_data["recommendations"]) == 3
     assert first_data["sdgs"] == [6, 12]
+    assert sum(item["percent"] for item in first_data["sdg_breakdown"]) == 100
+    assert {item["sdg"]: item["percent"] for item in first_data["sdg_breakdown"]} == {6: 70, 12: 30}
     assert first_data["sources"] == [
         {"id": "sample-water-01", "title": "[SAMPLE] Saving Water at Home", "url": ""}
     ]
@@ -266,3 +271,182 @@ def test_invalid_request_returns_422_json(client):
     )
     assert res.status_code == 422
     assert res.json()["error"] == "Invalid request payload"
+
+
+def test_weak_match_rewrite_and_missing_topics_logging(client, tmp_path, monkeypatch):
+    missing_file = tmp_path / "missing_topics.txt"
+    monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("PRIMARY_API_URL", "https://primary.example/v1/chat/completions")
+    monkeypatch.setenv("PRIMARY_API_KEY", "pk")
+    monkeypatch.setenv("PRIMARY_MODEL", "pm")
+    monkeypatch.setenv("FALLBACK_API_URL", "https://fallback.example/v1/chat/completions")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fk")
+    monkeypatch.setenv("FALLBACK_MODEL", "fm")
+
+    async def fake_call_provider(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        if response_model is LLMClassifyOutput:
+            if "h2o" in user_content.lower():
+                return LLMClassifyOutput(is_sustainability=True, rewritten_query="save water tap shower")
+            if "geoengineering" in user_content.lower():
+                return LLMClassifyOutput(is_sustainability=True, rewritten_query="stratospheric aerosol geoengineering")
+            if "space tourism" in user_content.lower():
+                return LLMClassifyOutput(is_sustainability=True, rewritten_query="climate space tourism")
+            return LLMClassifyOutput(is_sustainability=False, rewritten_query="")
+        if "space tourism" in user_content.lower():
+            return LLMChatOutput(
+                found=False,
+                answer="The entries do not cover space tourism.",
+                recommendations=[],
+                used_ids=[],
+                suggested_questions=[],
+            )
+        return LLMChatOutput(
+            found=True,
+            answer="Turn off taps while brushing and fix leaking faucets.",
+            recommendations=[
+                "Turn off taps while brushing.",
+                "Fix leaking faucets promptly.",
+                "Take shorter showers.",
+            ],
+            used_ids=["sample-water-01"],
+            suggested_questions=[
+                "How can I save water in laundry?",
+                "How can I collect rainwater?",
+                "How can I take shorter showers?",
+            ],
+        )
+
+    monkeypatch.setattr(llm, "_call_provider", fake_call_provider)
+
+    # Weak/no TF-IDF match rescued by LLM rewrite
+    rescued = client.post(
+        "/chat",
+        json={"question": "How do I conserve H2O indoors?", "concern": "general"},
+    )
+    assert rescued.status_code == 200
+    assert rescued.json()["type"] == "answer"
+    assert rescued.json()["sources"][0]["id"] == "sample-water-01"
+    assert not missing_file.exists()
+
+    # Non-sustainability question stays off_topic and is NOT logged to missing_topics.txt
+    off_topic = client.post(
+        "/chat",
+        json={"question": "Explain medieval castle architecture.", "concern": "general"},
+    )
+    assert off_topic.status_code == 200
+    assert off_topic.json()["type"] == "off_topic"
+    assert not missing_file.exists()
+
+    # Uncovered sustainability question (no TF-IDF match after rewrite) -> not_found + logged
+    uncovered = client.post(
+        "/chat",
+        json={"question": "Is solar geoengineering safe?", "concern": "climate"},
+    )
+    assert uncovered.status_code == 200
+    u_data = uncovered.json()
+    assert u_data["type"] == "not_found"
+    assert "not yet covered" in u_data["answer"].lower()
+    assert "closest covered topics" in u_data["answer"].lower()
+    assert len(u_data["suggested_questions"]) == 3
+    assert missing_file.exists()
+    assert "Is solar geoengineering safe?" in missing_file.read_text(encoding="utf-8")
+
+    # Retrieved entries don't support question (LLM found=False) -> not_found + logged
+    unsupported = client.post(
+        "/chat",
+        json={"question": "What is the climate impact of space tourism?", "concern": "climate"},
+    )
+    assert unsupported.status_code == 200
+    assert unsupported.json()["type"] == "not_found"
+    assert "What is the climate impact of space tourism?" in missing_file.read_text(encoding="utf-8")
+
+
+def test_sdg_weights_validation_equal_split_and_proportional_combine(client):
+    with pytest.raises(ValueError, match="total 100"):
+        KnowledgeEntry(
+            id="bad-weights",
+            topic="water",
+            title="Bad",
+            text="Bad weights",
+            keywords=["water"],
+            sdgs=[6, 12],
+            sdg_weights=[
+                {"sdg": 6, "weight": 60, "reason": "Part A"},
+                {"sdg": 12, "weight": 30, "reason": "Part B"},
+            ],
+        )
+
+    # Entry without sdg_weights splits equally (50/50)
+    waste_res = client.post(
+        "/chat",
+        json={"question": "How can I reduce household waste?", "concern": "waste"},
+    )
+    assert waste_res.status_code == 200
+    breakdown = waste_res.json()["sdg_breakdown"]
+    assert sum(item["percent"] for item in breakdown) == 100
+    assert {item["sdg"]: item["percent"] for item in breakdown} == {11: 50, 12: 50}
+
+    # Combine two entries proportionally to retrieval scores: 0.75 * water(70/30) + 0.25 * elec(65/35)
+    water = KnowledgeEntry(
+        id="w1",
+        topic="water",
+        title="Water",
+        text="Water",
+        keywords=["water"],
+        sdgs=[6, 12],
+        sdg_weights=[
+            {"sdg": 6, "weight": 70, "reason": "Water savings"},
+            {"sdg": 12, "weight": 30, "reason": "Resource care"},
+        ],
+    )
+    elec = KnowledgeEntry(
+        id="e1",
+        topic="electricity",
+        title="Elec",
+        text="Elec",
+        keywords=["electricity"],
+        sdgs=[7, 13],
+        sdg_weights=[
+            {"sdg": 7, "weight": 65, "reason": "Energy efficiency"},
+            {"sdg": 13, "weight": 35, "reason": "Climate mitigation"},
+        ],
+    )
+    combined = calculate_sdg_breakdown([water, elec], {"w1": 0.75, "e1": 0.25})
+    assert sum(item.percent for item in combined) == 100
+    by_sdg = {item.sdg: item.percent for item in combined}
+    assert by_sdg[6] > by_sdg[12] > by_sdg[7] > by_sdg[13]
+
+
+def test_get_sessions_newest_first(client):
+    client.post(
+        "/chat",
+        json={"session_id": "sess-a", "question": "First question A", "concern": "water"},
+    )
+    client.post(
+        "/chat",
+        json={"session_id": "sess-a", "question": "How do I do that?", "concern": "water"},
+    )
+    client.post(
+        "/chat",
+        json={"session_id": "sess-b", "question": "First question B", "concern": "electricity"},
+    )
+
+    sessions = client.get("/sessions").json()
+    assert [s["session_id"] for s in sessions] == ["sess-b", "sess-a"]
+    assert sessions[0]["title"] == "First question B"
+    assert sessions[0]["turn_count"] == 1
+    assert sessions[1]["title"] == "First question A"
+    assert sessions[1]["turn_count"] == 2
+    assert sessions[0]["last_updated"] >= sessions[1]["last_updated"]
+
+    # Adding another turn to sess-a makes it the most recently updated session
+    client.post(
+        "/chat",
+        json={"session_id": "sess-a", "question": "Hello!", "concern": "general"},
+    )
+    updated_sessions = client.get("/sessions").json()
+    assert [s["session_id"] for s in updated_sessions] == ["sess-a", "sess-b"]
+    assert updated_sessions[0]["turn_count"] == 3
+    assert updated_sessions[0]["title"] == "First question A"

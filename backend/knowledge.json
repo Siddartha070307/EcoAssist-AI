@@ -16,6 +16,18 @@
       "conservation"
     ],
     "sdgs": [6, 12],
+    "sdg_weights": [
+      {
+        "sdg": 6,
+        "weight": 70,
+        "reason": "Directly reduces household freshwater demand and waste."
+      },
+      {
+        "sdg": 12,
+        "weight": 30,
+        "reason": "Encourages responsible everyday resource consumption."
+      }
+    ],
     "url": ""
   },
   {
@@ -35,6 +47,18 @@
       "heating"
     ],
     "sdgs": [7, 13],
+    "sdg_weights": [
+      {
+        "sdg": 7,
+        "weight": 65,
+        "reason": "Improves household energy efficiency and reduces electricity demand."
+      },
+      {
+        "sdg": 13,
+        "weight": 35,
+        "reason": "Cuts power-generation emissions linked to climate change."
+      }
+    ],
     "url": ""
   },
   {
@@ -91,6 +115,18 @@
       "warming"
     ],
     "sdgs": [13, 7],
+    "sdg_weights": [
+      {
+        "sdg": 13,
+        "weight": 75,
+        "reason": "Focuses on daily habits that reduce greenhouse gas emissions."
+      },
+      {
+        "sdg": 7,
+        "weight": 25,
+        "reason": "Reinforces lower household energy consumption."
+      }
+    ],
     "url": ""
   }
 ]

@@ -1,13 +1,14 @@
 import json
 import os
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from prompt_schema import (
+    CLASSIFY_REWRITE_PROMPT,
     DEFAULT_SUGGESTED_QUESTIONS,
     SYSTEM_PROMPT,
     ChatResponse,
@@ -15,9 +16,11 @@ from prompt_schema import (
     HistoryTurn,
     KnowledgeEntry,
     LLMChatOutput,
+    LLMClassifyOutput,
     SourceItem,
     build_chat_prompt,
 )
+from retrieval import calculate_sdg_breakdown, is_sustainability_question
 
 
 class LLMError(Exception):
@@ -65,8 +68,10 @@ async def _call_provider(
     provider: ProviderConfig,
     user_content: str,
     timeout: float,
-    valid_ids: set[str],
-) -> LLMChatOutput:
+    valid_ids: set[str] | None,
+    system_prompt: str = SYSTEM_PROMPT,
+    response_model: type[BaseModel] = LLMChatOutput,
+) -> Any:
     if not provider.api_url or not provider.api_key or not provider.model:
         raise LLMError("Provider URL, API key, or model is not configured")
 
@@ -81,7 +86,7 @@ async def _call_provider(
     payload = {
         "model": provider.model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
         "response_format": {"type": "json_object"},
@@ -107,23 +112,26 @@ async def _call_provider(
         if not isinstance(content, str) or not content.strip():
             raise LLMError("Empty LLM response")
         parsed = json.loads(_strip_code_fences(content))
-        validated = LLMChatOutput.model_validate(parsed)
+        validated = response_model.model_validate(parsed)
     except LLMError:
         raise
     except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError, ValidationError) as exc:
         raise LLMError(f"Invalid LLM JSON output: {exc}") from exc
 
-    unknown_ids = [eid for eid in validated.used_ids if eid not in valid_ids]
-    if unknown_ids:
-        raise LLMError(f"Unknown entry IDs returned: {unknown_ids}")
+    if valid_ids is not None and isinstance(validated, LLMChatOutput):
+        unknown_ids = [eid for eid in validated.used_ids if eid not in valid_ids]
+        if unknown_ids:
+            raise LLMError(f"Unknown entry IDs returned: {unknown_ids}")
 
     return validated
 
 
 async def _run_with_fallback(
     user_content: str,
-    valid_ids: set[str],
-) -> tuple[LLMChatOutput, Literal["primary", "fallback"]]:
+    valid_ids: set[str] | None,
+    system_prompt: str = SYSTEM_PROMPT,
+    response_model: type[BaseModel] = LLMChatOutput,
+) -> tuple[Any, Literal["primary", "fallback"]]:
     timeout = _get_timeout()
     primary = _load_provider("PRIMARY")
     fallback = _load_provider("FALLBACK")
@@ -131,13 +139,41 @@ async def _run_with_fallback(
     primary_error: LLMError | None = None
     for _ in range(2):  # Initial attempt + 1 retry
         try:
-            result = await _call_provider(primary, user_content, timeout, valid_ids)
+            if system_prompt == SYSTEM_PROMPT and response_model is LLMChatOutput:
+                result = await _call_provider(primary, user_content, timeout, valid_ids)
+            else:
+                result = await _call_provider(
+                    primary,
+                    user_content,
+                    timeout,
+                    valid_ids,
+                    system_prompt=system_prompt,
+                    response_model=response_model,
+                )
+            if valid_ids is not None and isinstance(result, LLMChatOutput):
+                unknown_ids = [eid for eid in result.used_ids if eid not in valid_ids]
+                if unknown_ids:
+                    raise LLMError(f"Unknown entry IDs returned: {unknown_ids}")
             return result, "primary"
         except LLMError as exc:
             primary_error = exc
 
     try:
-        result = await _call_provider(fallback, user_content, timeout, valid_ids)
+        if system_prompt == SYSTEM_PROMPT and response_model is LLMChatOutput:
+            result = await _call_provider(fallback, user_content, timeout, valid_ids)
+        else:
+            result = await _call_provider(
+                fallback,
+                user_content,
+                timeout,
+                valid_ids,
+                system_prompt=system_prompt,
+                response_model=response_model,
+            )
+        if valid_ids is not None and isinstance(result, LLMChatOutput):
+            unknown_ids = [eid for eid in result.used_ids if eid not in valid_ids]
+            if unknown_ids:
+                raise LLMError(f"Unknown entry IDs returned: {unknown_ids}")
         return result, "fallback"
     except LLMError as fallback_error:
         raise LLMError(
@@ -150,6 +186,7 @@ def _build_mock_response(
     concern: ConcernType,
     entries: list[KnowledgeEntry],
     redirect_prefix: str | None = None,
+    scores_by_id: dict[str, float] | None = None,
 ) -> ChatResponse:
     used = entries[:1]
     top = used[0]
@@ -169,10 +206,36 @@ def _build_mock_response(
             "Check your local utility or municipal sustainability guidelines.",
         ],
         sdgs=sorted({sdg for entry in used for sdg in entry.sdgs}),
+        sdg_breakdown=calculate_sdg_breakdown(used, scores_by_id),
         sources=[SourceItem(id=entry.id, title=entry.title, url=entry.url) for entry in used],
         suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
         source="mock",
     )
+
+
+async def classify_and_rewrite(
+    question: str,
+    concern: ConcernType,
+    previous_question: str | None = None,
+) -> tuple[bool, str]:
+    """Classify if a question is sustainability-related and rewrite it with keywords/synonyms."""
+    if _is_mock_mode():
+        is_sust = is_sustainability_question(question, previous_question)
+        return is_sust, question if is_sust else ""
+
+    context = f"Previous question: {previous_question}\n" if previous_question else ""
+    prompt = (
+        f"Selected concern: {concern}\n"
+        f"{context}"
+        f"<user_question>\n{question}\n</user_question>"
+    )
+    result, _ = await _run_with_fallback(
+        prompt,
+        valid_ids=None,
+        system_prompt=CLASSIFY_REWRITE_PROMPT,
+        response_model=LLMClassifyOutput,
+    )
+    return result.is_sustainability, result.rewritten_query
 
 
 async def generate_chat_answer(
@@ -181,10 +244,16 @@ async def generate_chat_answer(
     entries: list[KnowledgeEntry],
     history_turns: list[HistoryTurn],
     redirect_prefix: str | None = None,
+    scores_by_id: dict[str, float] | None = None,
 ) -> ChatResponse:
     """Generate a grounded sustainability answer via mock mode or primary/fallback LLM."""
     if _is_mock_mode():
-        return _build_mock_response(concern, entries, redirect_prefix=redirect_prefix)
+        return _build_mock_response(
+            concern,
+            entries,
+            redirect_prefix=redirect_prefix,
+            scores_by_id=scores_by_id,
+        )
 
     entry_by_id = {entry.id: entry for entry in entries}
     prompt = build_chat_prompt(question, concern, entries, history_turns)
@@ -202,6 +271,7 @@ async def generate_chat_answer(
             answer=llm_output.answer,
             recommendations=[],
             sdgs=[],
+            sdg_breakdown=[],
             sources=[],
             suggested_questions=suggestions,
             source=provider_source,
@@ -220,6 +290,7 @@ async def generate_chat_answer(
         answer=answer,
         recommendations=llm_output.recommendations[:3],
         sdgs=sorted({sdg for entry in used_entries for sdg in entry.sdgs}),
+        sdg_breakdown=calculate_sdg_breakdown(used_entries, scores_by_id),
         sources=[
             SourceItem(id=entry.id, title=entry.title, url=entry.url)
             for entry in used_entries

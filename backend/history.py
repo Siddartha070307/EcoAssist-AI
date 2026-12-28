@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from prompt_schema import ChatResponse, ConcernType, HistoryTurn
+from prompt_schema import ChatResponse, ConcernType, HistoryTurn, SessionSummary
 
 DEFAULT_DB_PATH = Path(__file__).parent / "ecoassist.db"
 
@@ -117,3 +117,40 @@ def clear_history(session_id: str, db_path: str | None = None) -> int:
         )
         conn.commit()
         return cursor.rowcount
+
+
+def get_sessions(db_path: str | None = None) -> list[SessionSummary]:
+    """Return all sessions with first question as title, turn count, and last updated, newest first."""
+    path = db_path or get_db_path()
+    with sqlite3.connect(path) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                s.session_id,
+                first_turn.question AS title,
+                s.turn_count,
+                s.last_updated
+            FROM (
+                SELECT
+                    session_id,
+                    MIN(id) AS first_id,
+                    COUNT(*) AS turn_count,
+                    MAX(timestamp) AS last_updated,
+                    MAX(id) AS last_id
+                FROM chat_history
+                GROUP BY session_id
+            ) s
+            JOIN chat_history first_turn ON first_turn.id = s.first_id
+            ORDER BY s.last_updated DESC, s.last_id DESC
+            """
+        ).fetchall()
+
+    return [
+        SessionSummary(
+            session_id=row[0],
+            title=row[1].strip(),
+            turn_count=row[2],
+            last_updated=row[3],
+        )
+        for row in rows
+    ]

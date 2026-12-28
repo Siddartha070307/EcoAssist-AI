@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -7,7 +8,7 @@ from pydantic import TypeAdapter, ValidationError
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from prompt_schema import ConcernType, KnowledgeEntry
+from prompt_schema import ConcernType, KnowledgeEntry, SDGBreakdownItem
 
 KNOWLEDGE_PATH = Path(__file__).parent / "knowledge.json"
 CONCERN_BOOST = 1.35
@@ -170,27 +171,123 @@ class KnowledgeRetriever:
         self.vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
         self.doc_matrix = self.vectorizer.fit_transform(corpus)
 
+    def retrieve_with_scores(
+        self,
+        question: str,
+        concern: ConcernType = "general",
+        previous_question: str | None = None,
+    ) -> list[tuple[KnowledgeEntry, float]]:
+        search_query = normalize_text(_build_search_query(question, previous_question))
+        query_vec = self.vectorizer.transform([search_query])
+        scores = cosine_similarity(query_vec, self.doc_matrix).flatten()
+
+        min_score = _get_min_score()
+        ranked: list[tuple[KnowledgeEntry, float]] = []
+        for entry, base_score in zip(self.entries, scores):
+            boosted = float(base_score) * (
+                CONCERN_BOOST if concern != "general" and entry.topic == concern else 1.0
+            )
+            if boosted >= min_score:
+                ranked.append((entry, boosted))
+
+        ranked.sort(key=lambda item: item[1], reverse=True)
+        return ranked[:4]
+
     def retrieve(
         self,
         question: str,
         concern: ConcernType = "general",
         previous_question: str | None = None,
     ) -> list[KnowledgeEntry]:
-        search_query = normalize_text(_build_search_query(question, previous_question))
+        return [entry for entry, _ in self.retrieve_with_scores(question, concern, previous_question)]
+
+    def closest_topics(
+        self,
+        question: str,
+        concern: ConcernType = "general",
+        limit: int = 3,
+    ) -> list[KnowledgeEntry]:
+        """Return closest entries regardless of MIN_SCORE for uncovered sustainability questions."""
+        search_query = normalize_text(question)
         query_vec = self.vectorizer.transform([search_query])
         scores = cosine_similarity(query_vec, self.doc_matrix).flatten()
 
-        min_score = _get_min_score()
         ranked: list[tuple[float, KnowledgeEntry]] = []
         for entry, base_score in zip(self.entries, scores):
+            concern_tiebreak = 0.001 if concern != "general" and entry.topic == concern else 0.0
             boosted = float(base_score) * (
                 CONCERN_BOOST if concern != "general" and entry.topic == concern else 1.0
-            )
-            if boosted >= min_score:
-                ranked.append((boosted, entry))
+            ) + concern_tiebreak
+            ranked.append((boosted, entry))
 
         ranked.sort(key=lambda item: item[0], reverse=True)
-        return [entry for _, entry in ranked[:4]]
+        return [entry for _, entry in ranked[:limit]]
+
+
+def _entry_sdg_weights(entry: KnowledgeEntry) -> list[tuple[int, int, str]]:
+    if entry.sdg_weights:
+        return [(item.sdg, item.weight, item.reason) for item in entry.sdg_weights]
+
+    if not entry.sdgs:
+        return []
+
+    base, rem = divmod(100, len(entry.sdgs))
+    result: list[tuple[int, int, str]] = []
+    for idx, sdg in enumerate(entry.sdgs):
+        weight = base + (1 if idx < rem else 0)
+        result.append((sdg, weight, f"Related to {entry.title}."))
+    return result
+
+
+def calculate_sdg_breakdown(
+    used_entries: list[KnowledgeEntry],
+    scores_by_id: dict[str, float] | None = None,
+) -> list[SDGBreakdownItem]:
+    """Combine SDG weights across used entries in proportion to retrieval scores, totalling 100."""
+    if not used_entries:
+        return []
+
+    scores = scores_by_id or {}
+    entry_scores = [max(float(scores.get(entry.id, 0.0)), 0.0) for entry in used_entries]
+    if sum(entry_scores) <= 0:
+        entry_scores = [1.0 for _ in used_entries]
+
+    raw_totals: dict[int, float] = {}
+    reasons_by_sdg: dict[int, list[tuple[float, str]]] = {}
+
+    for entry, entry_score in zip(used_entries, entry_scores):
+        for sdg, weight, reason in _entry_sdg_weights(entry):
+            contribution = entry_score * (weight / 100.0)
+            if contribution <= 0:
+                continue
+            raw_totals[sdg] = raw_totals.get(sdg, 0.0) + contribution
+            reasons_by_sdg.setdefault(sdg, []).append((contribution, reason))
+
+    total_raw = sum(raw_totals.values())
+    if total_raw <= 0:
+        return []
+
+    exact = {sdg: (val / total_raw) * 100.0 for sdg, val in raw_totals.items()}
+    floors = {sdg: math.floor(val) for sdg, val in exact.items()}
+    remainder = 100 - sum(floors.values())
+
+    ranked_for_rem = sorted(
+        exact.keys(),
+        key=lambda s: (exact[s] - floors[s], exact[s], -s),
+        reverse=True,
+    )
+    for sdg in ranked_for_rem[:remainder]:
+        floors[sdg] += 1
+
+    breakdown: list[SDGBreakdownItem] = []
+    for sdg in sorted(floors.keys(), key=lambda s: (-floors[s], s)):
+        percent = floors[sdg]
+        if percent <= 0:
+            continue
+        best_reason = max(reasons_by_sdg[sdg], key=lambda item: item[0])[1]
+        breakdown.append(SDGBreakdownItem(sdg=sdg, percent=percent, reason=best_reason))
+
+    return breakdown
 
 
 def _is_short_followup(question: str) -> bool:

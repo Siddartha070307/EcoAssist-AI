@@ -1,7 +1,8 @@
-# SQLite database
+# SQLite database & uncovered topic log
 *.db
 *.sqlite
 *.sqlite3
+missing_topics.txt
 
 # Environment files
 .env
