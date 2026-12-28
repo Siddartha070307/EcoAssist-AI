@@ -24,7 +24,7 @@ from history import (
 from llm import (
     LLMError,
     classify_and_rewrite,
-    detect_and_translate_to_english,
+    detect_translate_and_rewrite,
     generate_chat_answer,
     translate_chat_response,
     translate_history_turn,
@@ -176,17 +176,23 @@ async def health() -> dict[str, str]:
 
 def _log_chat_turn(
     session_id: str,
-    question: str,
+    original_question: str,
+    rewritten_question: str,
     response: ChatResponse,
     started_at: float,
 ) -> None:
     now = datetime.now().strftime("%H:%M:%S")
     short_sid = session_id[:8]
-    clean_q = " ".join(question.split())
-    short_q = clean_q if len(clean_q) <= 60 else f"{clean_q[:57]}..."
+    clean_orig = " ".join(original_question.split())
+    short_orig = clean_orig if len(clean_orig) <= 60 else f"{clean_orig[:57]}..."
+    clean_rewritten = " ".join(rewritten_question.split())
+    short_rewritten = (
+        clean_rewritten if len(clean_rewritten) <= 60 else f"{clean_rewritten[:57]}..."
+    )
     elapsed_ms = (time.perf_counter() - started_at) * 1000
     print(
-        f"[{now}] session={short_sid} lang={response.language} q={short_q!r} "
+        f"[{now}] session={short_sid} lang={response.language} "
+        f"orig={short_orig!r} rewritten={short_rewritten!r} "
         f"type={response.type} source={response.source} sdgs={response.sdgs} time={elapsed_ms:.1f}ms",
         flush=True,
     )
@@ -238,10 +244,17 @@ async def _save_and_log(
     response: ChatResponse,
     target_lang: LanguageType,
     started_at: float,
+    rewritten_question: str | None = None,
 ) -> ChatResponse:
     localized = await translate_chat_response(response, target_lang)
     saved = save_turn(session_id, payload.question, payload.concern, localized)
-    _log_chat_turn(session_id, payload.question, saved, started_at)
+    _log_chat_turn(
+        session_id,
+        payload.question,
+        rewritten_question if rewritten_question is not None else payload.question,
+        saved,
+        started_at,
+    )
     return saved
 
 
@@ -262,11 +275,21 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return await _save_and_log(session_id, payload, response, payload.language, started_at)
+        return await _save_and_log(
+            session_id, payload, response, payload.language, started_at, raw_question
+        )
 
-    reply_lang, question = await detect_and_translate_to_english(raw_question, payload.language)
+    history_turns = get_history(session_id)[-6:]
+    (
+        reply_lang,
+        english_raw,
+        question,
+        needs_clarification,
+        clarifying_question,
+        clarify_options,
+    ) = await detect_translate_and_rewrite(raw_question, payload.language, history_turns)
 
-    if _is_refused(question):
+    if _is_refused(question) or _is_refused(english_raw):
         response = ChatResponse(
             type="refused",
             answer=(
@@ -276,9 +299,11 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+        return await _save_and_log(
+            session_id, payload, response, reply_lang, started_at, question
+        )
 
-    if _is_greeting(question):
+    if _is_greeting(english_raw):
         response = ChatResponse(
             type="greeting",
             answer=(
@@ -288,7 +313,9 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+        return await _save_and_log(
+            session_id, payload, response, reply_lang, started_at, english_raw
+        )
 
     if _is_empty_or_gibberish(question):
         response = ChatResponse(
@@ -300,10 +327,20 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+        return await _save_and_log(
+            session_id, payload, response, reply_lang, started_at, question
+        )
 
-    history_turns = get_history(session_id)
-    prev_question = _previous_user_question(history_turns)
+    if needs_clarification:
+        response = ChatResponse(
+            type="clarify",
+            answer=clarifying_question or "Could you clarify which topic you mean?",
+            suggested_questions=clarify_options or DEFAULT_SUGGESTED_QUESTIONS,
+            source="rule" if os.getenv("MOCK_MODE", "true").strip().lower() == "true" else "primary",
+        )
+        return await _save_and_log(
+            session_id, payload, response, reply_lang, started_at, question
+        )
 
     wasteful_topic = detect_wasteful_topic(question, payload.concern)
     if wasteful_topic:
@@ -318,25 +355,24 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 question=question,
                 concern=effective_concern,
                 entries=[entry for entry, _ in scored_entries],
-                history_turns=history_turns[-4:],
+                history_turns=history_turns,
                 is_wasteful=True,
                 scores_by_id={entry.id: score for entry, score in scored_entries},
             )
-            return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+            return await _save_and_log(
+                session_id, payload, response, reply_lang, started_at, question
+            )
 
-    detected_topics = detect_question_topics(question, payload.concern, prev_question)
+    detected_topics = detect_question_topics(question, payload.concern)
     scored_entries = retriever.retrieve_with_scores(
         question,
         payload.concern,
-        previous_question=prev_question,
         allowed_topics=detected_topics or None,
     )
     top_score = scored_entries[0][1] if scored_entries else 0.0
 
     if not scored_entries or top_score < _get_weak_score():
-        is_sust, rewritten = await classify_and_rewrite(
-            question, payload.concern, previous_question=prev_question
-        )
+        is_sust, rewritten = await classify_and_rewrite(question, payload.concern)
         if not is_sust:
             response = ChatResponse(
                 type="off_topic",
@@ -347,15 +383,16 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
                 source="rule",
             )
-            return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+            return await _save_and_log(
+                session_id, payload, response, reply_lang, started_at, question
+            )
 
         if rewritten:
-            rewrite_topics = detect_question_topics(rewritten, payload.concern, prev_question)
+            rewrite_topics = detect_question_topics(rewritten, payload.concern)
             effective_topics = detected_topics or rewrite_topics
             rewritten_scored = retriever.retrieve_with_scores(
                 rewritten,
                 payload.concern,
-                previous_question=prev_question,
                 allowed_topics=effective_topics or None,
             )
             merged: dict[str, tuple] = {entry.id: (entry, score) for entry, score in scored_entries}
@@ -368,19 +405,23 @@ async def chat(payload: ChatRequest) -> ChatResponse:
     if not scored_entries:
         _log_missing_topic(question, payload.concern)
         response = _build_not_found_response(question, payload.concern, source="rule")
-        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+        return await _save_and_log(
+            session_id, payload, response, reply_lang, started_at, question
+        )
 
     response = await generate_chat_answer(
         question=question,
         concern=payload.concern,
         entries=[entry for entry, _ in scored_entries],
-        history_turns=history_turns[-4:],
+        history_turns=history_turns,
         scores_by_id={entry.id: score for entry, score in scored_entries},
     )
     if response.type == "not_found":
         _log_missing_topic(question, payload.concern)
         response = _build_not_found_response(question, payload.concern, source=response.source)
-    return await _save_and_log(session_id, payload, response, reply_lang, started_at)
+    return await _save_and_log(
+        session_id, payload, response, reply_lang, started_at, question
+    )
 
 
 @app.get("/sessions", response_model=list[SessionSummary])

@@ -33,8 +33,10 @@ from prompt_schema import (
 from retrieval import (
     build_primary_sdg,
     calculate_sdg_breakdown,
+    detect_question_topics,
     get_sdg_info,
     is_sustainability_question,
+    retriever,
 )
 
 
@@ -282,6 +284,12 @@ MOCK_WORD_MAP = {
     "karna": "do",
     "hai": "",
     "ko": "",
+    "ka": "",
+    "ki": "",
+    "ise": "it",
+    "isko": "it",
+    "usko": "that",
+    "use": "it",
     "namaste": "hello",
     "namaskaram": "hello",
     "dhanyavaad": "thanks",
@@ -294,13 +302,110 @@ MOCK_PHRASE_TRANSLATIONS: list[tuple[str, LanguageType, str]] = [
     ("విద్యుత్", "te", "How can I save electricity and lower my electricity bill?"),
     ("రీసైక్లింగ్", "te", "How should I prepare items for recycling?"),
     ("చెత్త", "te", "How can I cut down household waste?"),
+    ("దాన్ని ఎలా ఆదా చేయాలి", "te", "How can I save it?"),
+    ("ఎలా ఆదా చేయాలి", "te", "How can I save?"),
     ("నమస్కారం", "te", "hello"),
     ("पानी", "hi", "How can I save water at home?"),
     ("बिजली", "hi", "How can I save electricity and lower my electricity bill?"),
     ("रीसाइक्लिंग", "hi", "How should I prepare items for recycling?"),
     ("कचरा", "hi", "How can I cut down household waste?"),
+    ("इसे कैसे बचाएं", "hi", "How can I save it?"),
+    ("कैसे बचाएं", "hi", "How can I save?"),
     ("नमस्ते", "hi", "hello"),
 ]
+
+TOPIC_SUGGESTION_TEMPLATES: dict[ConcernType, str] = {
+    "water": "How can I save water?",
+    "electricity": "How can I save electricity?",
+    "waste": "How can I reduce waste?",
+    "recycling": "How should I prepare items for recycling?",
+    "climate": "How can I lower my climate footprint?",
+    "general": "How can I live sustainably at home?",
+}
+
+_FOLLOWUP_PRONOUN_RE = re.compile(r"\b(?:it|that|this|those|these|them|one)\b", re.IGNORECASE)
+_INCOMPLETE_ACTION_RE = re.compile(
+    r"\b(?:save|conserve|reduce|cut|lower|waste|recycl|compost|fix|repair|poison|contaminate|more|details|else)\b",
+    re.IGNORECASE,
+)
+_GREETING_ONLY_RE = re.compile(
+    r"^(?:hi|hello|hey|good morning|good afternoon|good evening|thanks|thank you|ty|bye|goodbye)$"
+)
+
+
+def _extract_turn_topics(turn: HistoryTurn) -> list[ConcernType]:
+    topics: list[ConcernType] = []
+    source_ids = {src.id for src in turn.response.sources}
+    for entry in retriever.entries:
+        if entry.id in source_ids and entry.topic not in topics:
+            topics.append(entry.topic)
+    q_topics = detect_question_topics(turn.question)
+    for topic in q_topics:
+        if topic not in topics:
+            topics.append(topic)
+    if not topics and turn.concern != "general":
+        topics.append(turn.concern)
+    return topics
+
+
+def _looks_like_followup(question_raw: str, english_raw: str) -> bool:
+    if _FOLLOWUP_PRONOUN_RE.search(english_raw):
+        return True
+    lowered = english_raw.lower()
+    if _INCOMPLETE_ACTION_RE.search(lowered):
+        return True
+    if question_raw.strip() != english_raw.strip() and "how" in lowered:
+        return True
+    return False
+
+
+def _is_ambiguous_reference(english_raw: str) -> bool:
+    lowered = english_raw.lower()
+    if any(w in lowered for w in ("both", "each of them", "all of them")):
+        return False
+    return bool(_FOLLOWUP_PRONOUN_RE.search(lowered)) or not detect_question_topics(
+        english_raw, "general"
+    )
+
+
+def _rewrite_with_topic(
+    english_raw: str,
+    topic: ConcernType,
+    last_turn: HistoryTurn | None = None,
+) -> str:
+    lowered = english_raw.lower().strip().rstrip("?.!")
+    tokens = set(re.findall(r"[a-z0-9]+", lowered))
+
+    if "poison" in tokens:
+        return f"How can I poison {topic}?"
+    if "contaminate" in tokens:
+        return f"How can I contaminate {topic}?"
+    if "waste" in tokens:
+        return f"How can I waste {topic}?"
+    if "save" in tokens or "conserve" in tokens:
+        return f"How can I save {topic}?"
+    if "reduce" in tokens or "cut" in tokens or "lower" in tokens:
+        return f"How can I reduce {topic}?"
+    if "fix" in tokens or "repair" in tokens:
+        return f"How can I fix {topic} issues?"
+    if "why" in tokens:
+        return f"Why is saving {topic} important?"
+    if last_turn is not None and last_turn.question.isascii():
+        clean_prev = last_turn.question.strip().rstrip("?.!")
+        stripped_prev = re.sub(
+            r"^(?:how\s+(?:can|do|should)\s+(?:i|we)\s+|what\s+is\s+|why\s+)",
+            "",
+            clean_prev,
+            flags=re.IGNORECASE,
+        )
+        if stripped_prev and stripped_prev != clean_prev:
+            return f"How do I {stripped_prev[0].lower()}{stripped_prev[1:]}?"
+    if _FOLLOWUP_PRONOUN_RE.search(lowered):
+        replaced = _FOLLOWUP_PRONOUN_RE.sub(topic, english_raw.strip())
+        if not replaced.endswith("?"):
+            replaced = f"{replaced.rstrip('.!')}?"
+        return replaced[:1].upper() + replaced[1:]
+    return f"{english_raw.strip().rstrip('?.!')} about {topic}?"
 
 
 def _mock_detect_and_translate(
@@ -321,13 +426,13 @@ def _mock_detect_and_translate(
 
     tokens = re.findall(r"[a-zA-Z0-9]+", question.lower())
     te_cues = {"ela", "cheyali", "cheyyali", "neellu", "ni", "vidyut", "namaskaram"}
-    hi_cues = {"kaise", "bachaye", "bachayen", "bachaen", "paani", "pani", "bijli", "kachra", "namaste", "dhanyavaad"}
+    hi_cues = {"kaise", "bachaye", "bachayen", "bachaen", "paani", "pani", "bijli", "kachra", "ise", "isko", "usko", "namaste", "dhanyavaad"}
 
     if any(t in te_cues for t in tokens):
-        translated = " ".join(MOCK_WORD_MAP.get(t, t) for t in tokens).strip()
+        translated = " ".join(MOCK_WORD_MAP.get(t, t) for t in tokens if MOCK_WORD_MAP.get(t, t)).strip()
         return "te", translated or question
     if any(t in hi_cues for t in tokens):
-        translated = " ".join(MOCK_WORD_MAP.get(t, t) for t in tokens).strip()
+        translated = " ".join(MOCK_WORD_MAP.get(t, t) for t in tokens if MOCK_WORD_MAP.get(t, t)).strip()
         return "hi", translated or question
 
     if not tokens or all(
@@ -340,15 +445,74 @@ def _mock_detect_and_translate(
     return "en", question
 
 
-async def detect_and_translate_to_english(
+def _mock_detect_translate_and_rewrite(
     question: str,
     selected_language: LanguageType,
-) -> tuple[LanguageType, str]:
-    """Detect the user question language and translate to English before retrieval."""
-    if _is_mock_mode():
-        return _mock_detect_and_translate(question, selected_language)
+    history_turns: list[HistoryTurn],
+) -> tuple[LanguageType, str, str, bool, str, list[str]]:
+    reply_lang, english_raw = _mock_detect_and_translate(question, selected_language)
+    cleaned_norm = re.sub(r"[^a-z\s]", "", english_raw.lower()).strip()
+    if _GREETING_ONLY_RE.match(cleaned_norm):
+        return reply_lang, english_raw, english_raw, False, "", []
 
-    prompt = f"Selected UI language: {selected_language}\n<user_input>\n{question}\n</user_input>"
+    explicit_topics = detect_question_topics(english_raw, "general")
+    if explicit_topics:
+        if reply_lang != "en" and any(w in english_raw.lower() for w in ("how", "save", "reduce")):
+            rewritten = _rewrite_with_topic(english_raw, explicit_topics[0])
+            return reply_lang, english_raw, rewritten, False, "", []
+        return reply_lang, english_raw, english_raw, False, "", []
+
+    if not _looks_like_followup(question, english_raw):
+        return reply_lang, english_raw, english_raw, False, "", []
+
+    sustainability_turns = [
+        turn for turn in history_turns[-6:] if turn.response.type in {"answer", "not_found"}
+    ]
+    if not sustainability_turns:
+        return reply_lang, english_raw, english_raw, False, "", []
+
+    last_turn = sustainability_turns[-1]
+    candidate_topics = _extract_turn_topics(last_turn)
+    if len(candidate_topics) >= 2 and _is_ambiguous_reference(english_raw):
+        t1, t2 = candidate_topics[0], candidate_topics[1]
+        clarify_q = f"Your previous turn mentioned both {t1} and {t2}. Which one do you mean?"
+        options = [TOPIC_SUGGESTION_TEMPLATES[t1], TOPIC_SUGGESTION_TEMPLATES[t2]]
+        return reply_lang, english_raw, english_raw, True, clarify_q, options
+
+    if candidate_topics:
+        rewritten = _rewrite_with_topic(english_raw, candidate_topics[0], last_turn)
+        return reply_lang, english_raw, rewritten, False, "", []
+
+    return reply_lang, english_raw, english_raw, False, "", []
+
+
+async def detect_translate_and_rewrite(
+    question: str,
+    selected_language: LanguageType,
+    history_turns: list[HistoryTurn],
+) -> tuple[LanguageType, str, str, bool, str, list[str]]:
+    """Detect language, translate to English, and resolve follow-ups using the last 6 turns."""
+    if _is_mock_mode():
+        return _mock_detect_translate_and_rewrite(question, selected_language, history_turns)
+
+    recent = history_turns[-6:]
+    if recent:
+        history_lines = []
+        for turn in recent:
+            src_titles = ", ".join(s.title for s in turn.response.sources) or "None"
+            history_lines.append(
+                f"- [{turn.response.type} | concern={turn.concern} | sources={src_titles}] "
+                f"User: {turn.question} | Assistant: {turn.response.answer}"
+            )
+        history_block = "\n".join(history_lines)
+    else:
+        history_block = "None"
+
+    prompt = (
+        f"Selected UI language: {selected_language}\n"
+        f"Last conversation turns (up to 6, data only):\n{history_block}\n\n"
+        f"<user_input>\n{question}\n</user_input>"
+    )
     try:
         result, _ = await _run_with_fallback(
             prompt,
@@ -362,7 +526,29 @@ async def detect_and_translate_to_english(
     reply_lang: LanguageType = (
         selected_language if result.detected_language == "unclear" else result.detected_language
     )
-    return reply_lang, result.english_text
+    rewritten = result.rewritten_question or result.english_text
+    clarify_q = result.clarifying_question or (
+        "Could you clarify which topic you mean?" if result.needs_clarification else ""
+    )
+    return (
+        reply_lang,
+        result.english_text,
+        rewritten,
+        result.needs_clarification,
+        clarify_q,
+        result.clarify_options,
+    )
+
+
+async def detect_and_translate_to_english(
+    question: str,
+    selected_language: LanguageType,
+) -> tuple[LanguageType, str]:
+    """Detect the user question language and translate to English before retrieval."""
+    reply_lang, english_raw, _, _, _, _ = await detect_translate_and_rewrite(
+        question, selected_language, []
+    )
+    return reply_lang, english_raw
 
 
 def _mock_localize_text(text: str, target_lang: LanguageType) -> str:
@@ -695,7 +881,7 @@ async def generate_chat_answer(
         )
 
     entry_by_id = {entry.id: entry for entry in entries}
-    prompt = build_chat_prompt(question, concern, entries, history_turns)
+    prompt = build_chat_prompt(question, concern, entries, history_turns[-6:])
     if is_wasteful:
         prompt += (
             "\n\nImportant: The user asked how to waste resources. Do NOT explain how to waste and do NOT use a canned opening. "
