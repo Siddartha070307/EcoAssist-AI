@@ -13,13 +13,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from history import clear_history, get_history, get_sessions, init_db, save_turn
-from llm import LLMError, classify_and_rewrite, generate_chat_answer
+from llm import (
+    LLMError,
+    classify_and_rewrite,
+    detect_and_translate_to_english,
+    generate_chat_answer,
+    translate_chat_response,
+)
 from prompt_schema import (
     DEFAULT_SUGGESTED_QUESTIONS,
     ChatRequest,
     ChatResponse,
     ConcernType,
     HistoryTurn,
+    LanguageType,
     SessionSummary,
 )
 from retrieval import (
@@ -141,7 +148,10 @@ def _is_empty_or_gibberish(question: str) -> bool:
 def _previous_user_question(history_turns: list[HistoryTurn]) -> str | None:
     for turn in reversed(history_turns):
         if turn.response.type in {"answer", "not_found"}:
-            return turn.question
+            if turn.question.isascii():
+                return turn.question
+            titles = " ".join(src.title for src in turn.response.sources)
+            return titles or turn.question
     return None
 
 
@@ -162,8 +172,8 @@ def _log_chat_turn(
     short_q = clean_q if len(clean_q) <= 60 else f"{clean_q[:57]}..."
     elapsed_ms = (time.perf_counter() - started_at) * 1000
     print(
-        f"[{now}] session={short_sid} q={short_q!r} type={response.type} "
-        f"source={response.source} sdgs={response.sdgs} time={elapsed_ms:.1f}ms",
+        f"[{now}] session={short_sid} lang={response.language} q={short_q!r} "
+        f"type={response.type} source={response.source} sdgs={response.sdgs} time={elapsed_ms:.1f}ms",
         flush=True,
     )
 
@@ -208,13 +218,15 @@ def _build_not_found_response(
     )
 
 
-def _save_and_log(
+async def _save_and_log(
     session_id: str,
     payload: ChatRequest,
     response: ChatResponse,
+    target_lang: LanguageType,
     started_at: float,
 ) -> ChatResponse:
-    saved = save_turn(session_id, payload.question, payload.concern, response)
+    localized = await translate_chat_response(response, target_lang)
+    saved = save_turn(session_id, payload.question, payload.concern, localized)
     _log_chat_turn(session_id, payload.question, saved, started_at)
     return saved
 
@@ -224,7 +236,21 @@ async def chat(payload: ChatRequest) -> ChatResponse:
     started_at = time.perf_counter()
     init_db()
     session_id = payload.session_id or str(uuid.uuid4())
-    question = payload.question.strip()
+    raw_question = payload.question.strip()
+
+    if not raw_question:
+        response = ChatResponse(
+            type="not_found",
+            answer=(
+                "Your message didn't contain a clear question, so I couldn't match it to a sustainability topic. "
+                "Please rephrase your question or try one of these."
+            ),
+            suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
+            source="rule",
+        )
+        return await _save_and_log(session_id, payload, response, payload.language, started_at)
+
+    reply_lang, question = await detect_and_translate_to_english(raw_question, payload.language)
 
     if _is_refused(question):
         response = ChatResponse(
@@ -236,7 +262,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return _save_and_log(session_id, payload, response, started_at)
+        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
     if _is_greeting(question):
         response = ChatResponse(
@@ -248,7 +274,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return _save_and_log(session_id, payload, response, started_at)
+        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
     if _is_empty_or_gibberish(question):
         response = ChatResponse(
@@ -260,7 +286,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
             source="rule",
         )
-        return _save_and_log(session_id, payload, response, started_at)
+        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
     history_turns = get_history(session_id)
     prev_question = _previous_user_question(history_turns)
@@ -283,7 +309,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 redirect_prefix=redirect_prefix,
                 scores_by_id={entry.id: score for entry, score in scored_entries},
             )
-            return _save_and_log(session_id, payload, response, started_at)
+            return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
     scored_entries = retriever.retrieve_with_scores(
         question, payload.concern, previous_question=prev_question
@@ -304,7 +330,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
                 suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
                 source="rule",
             )
-            return _save_and_log(session_id, payload, response, started_at)
+            return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
         if rewritten:
             rewritten_scored = retriever.retrieve_with_scores(
@@ -320,7 +346,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
     if not scored_entries:
         _log_missing_topic(question, payload.concern)
         response = _build_not_found_response(question, payload.concern, source="rule")
-        return _save_and_log(session_id, payload, response, started_at)
+        return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
     response = await generate_chat_answer(
         question=question,
@@ -332,7 +358,7 @@ async def chat(payload: ChatRequest) -> ChatResponse:
     if response.type == "not_found":
         _log_missing_topic(question, payload.concern)
         response = _build_not_found_response(question, payload.concern, source=response.source)
-    return _save_and_log(session_id, payload, response, started_at)
+    return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
 
 @app.get("/sessions", response_model=list[SessionSummary])

@@ -20,6 +20,18 @@ const EXAMPLE_QUESTIONS = [
   "What everyday habits lower my climate footprint?",
 ];
 
+const LANGUAGES = [
+  { id: "en", label: "English", speechLocale: "en-IN" },
+  { id: "te", label: "తెలుగు", speechLocale: "te-IN" },
+  { id: "hi", label: "हिन्दी", speechLocale: "hi-IN" },
+];
+
+const SPEECH_LOCALES = {
+  en: "en-IN",
+  te: "te-IN",
+  hi: "hi-IN",
+};
+
 const SDG_META = {
   4: { name: "Quality Education", bg: "#C5192D", color: "#FFFFFF" },
   6: { name: "Clean Water & Sanitation", bg: "#26BDE2", color: "#12302B" },
@@ -28,6 +40,45 @@ const SDG_META = {
   12: { name: "Responsible Consumption & Production", bg: "#BF8B2E", color: "#12302B" },
   13: { name: "Climate Action", bg: "#3F7E44", color: "#FFFFFF" },
 };
+
+const SDG_NAMES_BY_LANG = {
+  en: {
+    4: "Quality Education",
+    6: "Clean Water & Sanitation",
+    7: "Affordable & Clean Energy",
+    11: "Sustainable Cities & Communities",
+    12: "Responsible Consumption & Production",
+    13: "Climate Action",
+  },
+  te: {
+    4: "నాణ్యమైన విద్య",
+    6: "స్వచ్ఛమైన నీరు మరియు పారిశుధ్యం",
+    7: "అందుబాటులో ఉండే మరియు స్వచ్ఛమైన శక్తి",
+    11: "స్థిరమైన నగరాలు మరియు సమాజాలు",
+    12: "బాధ్యతాయుతమైన వినియోగం మరియు ఉత్పత్తి",
+    13: "వాతావరణ చర్య",
+  },
+  hi: {
+    4: "गुणवत्तापूर्ण शिक्षा",
+    6: "स्वच्छ जल और स्वच्छता",
+    7: "सस्ती और स्वच्छ ऊर्जा",
+    11: "टिकाऊ शहर और समुदाय",
+    12: "जिम्मेदार उपभोग और उत्पादन",
+    13: "जलवायु कार्रवाई",
+  },
+};
+
+function findMatchingVoice(voices, langCode) {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+  const target = (langCode || "en").toLowerCase();
+  const preferredLocale = `${target}-in`;
+  return (
+    voices.find((v) => v.lang && v.lang.toLowerCase() === preferredLocale) ||
+    voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(`${target}-`)) ||
+    voices.find((v) => v.lang && v.lang.toLowerCase() === target) ||
+    null
+  );
+}
 
 const CALM_TYPE_LABELS = {
   not_found: "Not in knowledge base",
@@ -71,6 +122,7 @@ export default function App() {
     }
   });
   const [concern, setConcern] = useState("general");
+  const [language, setLanguage] = useState("en");
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -83,6 +135,7 @@ export default function App() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [ttsNote, setTtsNote] = useState("");
+  const [voices, setVoices] = useState([]);
 
   const inFlightRef = useRef(false);
   const recognitionRef = useRef(null);
@@ -106,6 +159,16 @@ export default function App() {
 
   useEffect(() => {
     refreshSessions();
+  }, []);
+
+  useEffect(() => {
+    if (!hasSpeechSynthesis()) return undefined;
+    const syncVoices = () => setVoices(window.speechSynthesis.getVoices());
+    syncVoices();
+    window.speechSynthesis.addEventListener("voiceschanged", syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener("voiceschanged", syncVoices);
+    };
   }, []);
 
   useEffect(() => {
@@ -212,14 +275,27 @@ export default function App() {
   function speakReply(data) {
     if (!ttsEnabled || !hasSpeechSynthesis() || !data?.answer) return;
 
+    const replyLang = data.language || language;
+    const availableVoices = voices.length > 0 ? voices : window.speechSynthesis.getVoices();
+    const matchedVoice = findMatchingVoice(availableVoices, replyLang);
+
+    if (!matchedVoice) {
+      setSpeaking(false);
+      const langLabel = LANGUAGES.find((l) => l.id === replyLang)?.label || replyLang;
+      setTtsNote(`No ${langLabel} voice is available in this browser; reply kept as text.`);
+      return;
+    }
+
+    setTtsNote("");
     try {
       window.speechSynthesis.cancel();
       const parts = [data.answer];
       if (Array.isArray(data.recommendations) && data.recommendations.length > 0) {
-        parts.push(`Recommendations: ${data.recommendations.join(". ")}`);
+        parts.push(data.recommendations.join(". "));
       }
       const utterance = new SpeechSynthesisUtterance(parts.join(" "));
-      utterance.lang = "en-IN";
+      utterance.voice = matchedVoice;
+      utterance.lang = matchedVoice.lang || SPEECH_LOCALES[replyLang] || "en-IN";
       utterance.onstart = () => setSpeaking(true);
       utterance.onend = () => setSpeaking(false);
       utterance.onerror = (event) => {
@@ -265,7 +341,7 @@ export default function App() {
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
-      const payload = { question: trimmed, concern: concernToSend };
+      const payload = { question: trimmed, concern: concernToSend, language };
       if (sessionId) {
         payload.session_id = sessionId;
       }
@@ -409,7 +485,7 @@ export default function App() {
     setVoiceInputNote("");
     try {
       const recognition = new Recognition();
-      recognition.lang = "en-IN";
+      recognition.lang = SPEECH_LOCALES[language] || "en-IN";
       recognition.interimResults = false;
       recognition.maxAlternatives = 1;
 
@@ -524,6 +600,23 @@ export default function App() {
             </div>
 
         <div className="header-actions">
+          <select
+            className="lang-select"
+            aria-label="Language"
+            value={language}
+            onChange={(e) => {
+              setLanguage(e.target.value);
+              setTtsNote("");
+            }}
+            disabled={loading || listening}
+          >
+            {LANGUAGES.map((lang) => (
+              <option key={lang.id} value={lang.id}>
+                {lang.label}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             className={`btn-secondary ${ttsEnabled ? "is-active" : ""}`}
@@ -658,13 +751,16 @@ export default function App() {
                           bg: "#0F6B5C",
                           color: "#FFFFFF",
                         };
+                        const replyLang = data.language || "en";
+                        const localName =
+                          SDG_NAMES_BY_LANG[replyLang]?.[sdgNum] || meta.name;
                         return (
                           <span
                             key={sdgNum}
                             className="sdg-badge"
                             style={{ backgroundColor: meta.bg, color: meta.color }}
                           >
-                            SDG {sdgNum} · {meta.name}
+                            SDG {sdgNum} · {localName}
                           </span>
                         );
                       })}
@@ -678,12 +774,15 @@ export default function App() {
                             bg: "#0F6B5C",
                             color: "#FFFFFF",
                           };
+                          const replyLang = data.language || "en";
+                          const localName =
+                            item.name || SDG_NAMES_BY_LANG[replyLang]?.[item.sdg] || meta.name;
                           const widthPct = Math.min(Math.max(Number(item.percent) || 0, 0), 100);
                           return (
                             <div key={item.sdg} className="sdg-bar-item">
                               <div className="sdg-bar-top">
                                 <span className="sdg-bar-name">
-                                  SDG {item.sdg} · {meta.name}
+                                  SDG {item.sdg} · {localName}
                                 </span>
                                 <span className="sdg-bar-pct">{item.percent}%</span>
                               </div>

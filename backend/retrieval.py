@@ -8,7 +8,7 @@ from pydantic import TypeAdapter, ValidationError
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from prompt_schema import ConcernType, KnowledgeEntry, SDGBreakdownItem
+from prompt_schema import SDG_NAMES_BY_LANG, ConcernType, KnowledgeEntry, SDGBreakdownItem
 
 KNOWLEDGE_PATH = Path(__file__).parent / "knowledge.json"
 CONCERN_BOOST = 1.35
@@ -285,7 +285,8 @@ def calculate_sdg_breakdown(
         if percent <= 0:
             continue
         best_reason = max(reasons_by_sdg[sdg], key=lambda item: item[0])[1]
-        breakdown.append(SDGBreakdownItem(sdg=sdg, percent=percent, reason=best_reason))
+        name = SDG_NAMES_BY_LANG["en"].get(sdg, f"SDG {sdg}")
+        breakdown.append(SDGBreakdownItem(sdg=sdg, percent=percent, reason=best_reason, name=name))
 
     return breakdown
 

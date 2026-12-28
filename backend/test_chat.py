@@ -1,3 +1,5 @@
+import json
+import sqlite3
 import uuid
 
 import pytest
@@ -5,7 +7,13 @@ from fastapi.testclient import TestClient
 
 import llm
 from main import app
-from prompt_schema import KnowledgeEntry, LLMChatOutput, LLMClassifyOutput
+from prompt_schema import (
+    KnowledgeEntry,
+    LLMChatOutput,
+    LLMClassifyOutput,
+    LLMDetectTranslateOutput,
+    LLMTranslatedResponse,
+)
 from retrieval import calculate_sdg_breakdown
 
 
@@ -80,8 +88,8 @@ def test_not_found_sustainability_and_gibberish(client):
         "/chat",
         json={
             "session_id": "s1",
-            "question": "How does ocean acidification affect coral biodiversity?",
-            "concern": "climate",
+            "question": "Is marine cloud brightening safe for biodiversity?",
+            "concern": "general",
         },
     )
     assert res.status_code == 200
@@ -125,7 +133,11 @@ def test_answer_followup_and_history(client):
     assert sum(item["percent"] for item in first_data["sdg_breakdown"]) == 100
     assert {item["sdg"]: item["percent"] for item in first_data["sdg_breakdown"]} == {6: 70, 12: 30}
     assert first_data["sources"] == [
-        {"id": "sample-water-01", "title": "[SAMPLE] Saving Water at Home", "url": ""}
+        {
+            "id": "water-home",
+            "title": "Saving water at home",
+            "url": "https://www.epa.gov/watersense/start-saving",
+        }
     ]
 
     followup = client.post(
@@ -140,7 +152,7 @@ def test_answer_followup_and_history(client):
     followup_data = followup.json()
     assert followup_data["type"] == "answer"
     assert followup_data["turn_id"] != first_data["turn_id"]
-    assert followup_data["sources"][0]["id"] == "sample-water-01"
+    assert followup_data["sources"][0]["id"] == "water-home"
 
     history_res = client.get(f"/history/{session_id}")
     assert history_res.status_code == 200
@@ -201,7 +213,7 @@ def test_wasteful_questions_redirect_to_conservation(client):
     assert water_data["type"] == "answer"
     assert water_data["answer"].startswith("Here's how to avoid wasting water instead")
     assert water_data["sdgs"] == [6, 12]
-    assert water_data["sources"][0]["id"] == "sample-water-01"
+    assert water_data["sources"][0]["id"].startswith("water-")
     assert len(water_data["recommendations"]) == 3
 
     elec_res = client.post(
@@ -213,7 +225,7 @@ def test_wasteful_questions_redirect_to_conservation(client):
     assert elec_data["type"] == "answer"
     assert elec_data["answer"].startswith("Here's how to avoid wasting electricity instead")
     assert elec_data["sdgs"] == [7, 13]
-    assert elec_data["sources"][0]["id"] == "sample-electricity-01"
+    assert elec_data["sources"][0]["id"].startswith("elec-")
     assert len(elec_data["recommendations"]) == 3
 
 
@@ -228,7 +240,14 @@ def test_single_save_on_retry_and_fallback(client, monkeypatch):
 
     calls = []
 
-    async def fake_call_provider(provider, user_content, timeout, valid_ids):
+    async def fake_call_provider(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        if response_model is LLMDetectTranslateOutput:
+            return LLMDetectTranslateOutput(
+                detected_language="en",
+                english_text="How can I save water at home?",
+            )
         calls.append(provider.model)
         if provider.model == "pm":
             raise llm.LLMError("Simulated primary failure")
@@ -240,7 +259,7 @@ def test_single_save_on_retry_and_fallback(client, monkeypatch):
                 "Fix leaking faucets promptly.",
                 "Take shorter showers.",
             ],
-            used_ids=["sample-water-01"],
+            used_ids=["water-home"],
             suggested_questions=[
                 "How can I save water in laundry?",
                 "How can I collect rainwater?",
@@ -286,11 +305,33 @@ def test_weak_match_rewrite_and_missing_topics_logging(client, tmp_path, monkeyp
     async def fake_call_provider(
         provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
     ):
+        if response_model is LLMDetectTranslateOutput:
+            if "h2o" in user_content.lower():
+                return LLMDetectTranslateOutput(
+                    detected_language="en",
+                    english_text="How do I conserve H2O indoors?",
+                )
+            if "architecture" in user_content.lower():
+                return LLMDetectTranslateOutput(
+                    detected_language="en",
+                    english_text="Explain medieval castle architecture.",
+                )
+            if "brightening" in user_content.lower():
+                return LLMDetectTranslateOutput(
+                    detected_language="en",
+                    english_text="Is marine cloud brightening safe for biodiversity?",
+                )
+            return LLMDetectTranslateOutput(
+                detected_language="en",
+                english_text="What is the climate impact of space tourism?",
+            )
         if response_model is LLMClassifyOutput:
             if "h2o" in user_content.lower():
                 return LLMClassifyOutput(is_sustainability=True, rewritten_query="save water tap shower")
-            if "geoengineering" in user_content.lower():
-                return LLMClassifyOutput(is_sustainability=True, rewritten_query="stratospheric aerosol geoengineering")
+            if "brightening" in user_content.lower():
+                return LLMClassifyOutput(
+                    is_sustainability=True, rewritten_query="marine cloud brightening biodiversity"
+                )
             if "space tourism" in user_content.lower():
                 return LLMClassifyOutput(is_sustainability=True, rewritten_query="climate space tourism")
             return LLMClassifyOutput(is_sustainability=False, rewritten_query="")
@@ -310,7 +351,7 @@ def test_weak_match_rewrite_and_missing_topics_logging(client, tmp_path, monkeyp
                 "Fix leaking faucets promptly.",
                 "Take shorter showers.",
             ],
-            used_ids=["sample-water-01"],
+            used_ids=["water-home"],
             suggested_questions=[
                 "How can I save water in laundry?",
                 "How can I collect rainwater?",
@@ -327,7 +368,7 @@ def test_weak_match_rewrite_and_missing_topics_logging(client, tmp_path, monkeyp
     )
     assert rescued.status_code == 200
     assert rescued.json()["type"] == "answer"
-    assert rescued.json()["sources"][0]["id"] == "sample-water-01"
+    assert rescued.json()["sources"][0]["id"] == "water-home"
     assert not missing_file.exists()
 
     # Non-sustainability question stays off_topic and is NOT logged to missing_topics.txt
@@ -342,7 +383,7 @@ def test_weak_match_rewrite_and_missing_topics_logging(client, tmp_path, monkeyp
     # Uncovered sustainability question (no TF-IDF match after rewrite) -> not_found + logged
     uncovered = client.post(
         "/chat",
-        json={"question": "Is solar geoengineering safe?", "concern": "climate"},
+        json={"question": "Is marine cloud brightening safe for biodiversity?", "concern": "general"},
     )
     assert uncovered.status_code == 200
     u_data = uncovered.json()
@@ -351,7 +392,7 @@ def test_weak_match_rewrite_and_missing_topics_logging(client, tmp_path, monkeyp
     assert "closest covered topics" in u_data["answer"].lower()
     assert len(u_data["suggested_questions"]) == 3
     assert missing_file.exists()
-    assert "Is solar geoengineering safe?" in missing_file.read_text(encoding="utf-8")
+    assert "Is marine cloud brightening safe for biodiversity?" in missing_file.read_text(encoding="utf-8")
 
     # Retrieved entries don't support question (LLM found=False) -> not_found + logged
     unsupported = client.post(
@@ -379,6 +420,19 @@ def test_sdg_weights_validation_equal_split_and_proportional_combine(client):
         )
 
     # Entry without sdg_weights splits equally (50/50)
+    equal_entry = KnowledgeEntry(
+        id="equal-test",
+        topic="waste",
+        title="Equal Split Entry",
+        text="Test equal split",
+        keywords=["equal"],
+        sdgs=[12, 11],
+    )
+    equal_breakdown = calculate_sdg_breakdown([equal_entry])
+    assert sum(item.percent for item in equal_breakdown) == 100
+    assert {item.sdg: item.percent for item in equal_breakdown} == {11: 50, 12: 50}
+
+    # Live /chat uses configured sdg_weights from knowledge.json
     waste_res = client.post(
         "/chat",
         json={"question": "How can I reduce household waste?", "concern": "waste"},
@@ -386,7 +440,7 @@ def test_sdg_weights_validation_equal_split_and_proportional_combine(client):
     assert waste_res.status_code == 200
     breakdown = waste_res.json()["sdg_breakdown"]
     assert sum(item["percent"] for item in breakdown) == 100
-    assert {item["sdg"]: item["percent"] for item in breakdown} == {11: 50, 12: 50}
+    assert {item["sdg"]: item["percent"] for item in breakdown} == {11: 30, 12: 70}
 
     # Combine two entries proportionally to retrieval scores: 0.75 * water(70/30) + 0.25 * elec(65/35)
     water = KnowledgeEntry(
@@ -450,3 +504,135 @@ def test_get_sessions_newest_first(client):
     assert [s["session_id"] for s in updated_sessions] == ["sess-a", "sess-b"]
     assert updated_sessions[0]["turn_count"] == 3
     assert updated_sessions[0]["title"] == "First question A"
+
+
+def test_english_telugu_and_hindi_support_and_history_compatibility(client, tmp_path, monkeypatch):
+    # English
+    en_res = client.post(
+        "/chat",
+        json={"question": "How can I save water at home?", "concern": "water", "language": "en"},
+    )
+    assert en_res.status_code == 200
+    en_data = en_res.json()
+    assert en_data["language"] == "en"
+    assert en_data["sdg_breakdown"][0]["name"] == "Clean Water & Sanitation"
+
+    # Telugu script + Romanized Telugu ("Water ni ela save cheyali?")
+    te_script_res = client.post(
+        "/chat",
+        json={"question": "ఇంట్లో నీటిని ఎలా ఆదా చేయాలి?", "concern": "water", "language": "en"},
+    )
+    assert te_script_res.status_code == 200
+    te_data = te_script_res.json()
+    assert te_data["type"] == "answer"
+    assert te_data["language"] == "te"
+    assert te_data["sources"] == [
+        {
+            "id": "water-home",
+            "title": "Saving water at home",
+            "url": "https://www.epa.gov/watersense/start-saving",
+        }
+    ]
+    assert te_data["sdg_breakdown"][0]["name"] == "స్వచ్ఛమైన నీరు మరియు పారిశుధ్యం"
+    assert "తెలుగు" in te_data["answer"]
+
+    te_roman_res = client.post(
+        "/chat",
+        json={"question": "Water ni ela save cheyali?", "concern": "water", "language": "en"},
+    )
+    assert te_roman_res.status_code == 200
+    assert te_roman_res.json()["language"] == "te"
+    assert te_roman_res.json()["type"] == "answer"
+
+    # Hindi Devanagari script + Romanized Hindi ("Paani kaise bachayen?")
+    hi_script_res = client.post(
+        "/chat",
+        json={"question": "घर पर बिजली कम कैसे करें?", "concern": "electricity", "language": "en"},
+    )
+    assert hi_script_res.status_code == 200
+    hi_data = hi_script_res.json()
+    assert hi_data["type"] == "answer"
+    assert hi_data["language"] == "hi"
+    assert hi_data["sources"][0]["id"].startswith("elec-")
+    assert hi_data["sources"][0]["url"].startswith("https://")
+    assert hi_data["sdg_breakdown"][0]["name"] == "सस्ती और स्वच्छ ऊर्जा"
+
+    hi_roman_res = client.post(
+        "/chat",
+        json={"question": "Paani kaise bachayen?", "concern": "water", "language": "en"},
+    )
+    assert hi_roman_res.status_code == 200
+    assert hi_roman_res.json()["language"] == "hi"
+    assert hi_roman_res.json()["type"] == "answer"
+
+    # Unclear input uses selected language and preserves original question + language in history
+    unclear_res = client.post(
+        "/chat",
+        json={"session_id": "lang-hist", "question": "asdfghjkl", "concern": "general", "language": "hi"},
+    )
+    assert unclear_res.status_code == 200
+    assert unclear_res.json()["language"] == "hi"
+    assert unclear_res.json()["type"] == "not_found"
+
+    te_hist_res = client.post(
+        "/chat",
+        json={"session_id": "lang-hist", "question": "Water ni ela save cheyali?", "concern": "water", "language": "en"},
+    )
+    assert te_hist_res.status_code == 200
+
+    history = client.get("/history/lang-hist").json()
+    assert len(history) == 2
+    assert history[0]["question"] == "asdfghjkl"
+    assert history[0]["language"] == "hi"
+    assert history[1]["question"] == "Water ni ela save cheyali?"
+    assert history[1]["language"] == "te"
+
+    # Old history row without language field remains readable and defaults to "en"
+    db_file = tmp_path / "test_ecoassist.db"
+    old_payload = json.dumps(
+        {
+            "session_id": "legacy-sess",
+            "turn_id": "legacy-turn-1",
+            "type": "answer",
+            "answer": "Legacy answer",
+            "recommendations": ["Legacy tip"],
+            "sdgs": [6],
+            "sources": [{"id": "sample-water-01", "title": "[SAMPLE] Saving Water at Home", "url": ""}],
+            "suggested_questions": ["How can I save water at home?"],
+            "source": "mock",
+        }
+    )
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO chat_history (turn_id, session_id, question, concern, response_json, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
+            ("legacy-turn-1", "legacy-sess", "Old question?", "water", old_payload, "2026-01-01T00:00:00Z"),
+        )
+        conn.commit()
+    legacy_history = client.get("/history/legacy-sess").json()
+    assert len(legacy_history) == 1
+    assert legacy_history[0]["language"] == "en"
+    assert legacy_history[0]["response"]["language"] == "en"
+
+    # Live translation failure returns clear error and does not guess
+    monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("PRIMARY_API_URL", "https://primary.example/v1/chat/completions")
+    monkeypatch.setenv("PRIMARY_API_KEY", "pk")
+    monkeypatch.setenv("PRIMARY_MODEL", "pm")
+    monkeypatch.setenv("FALLBACK_API_URL", "https://fallback.example/v1/chat/completions")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fk")
+    monkeypatch.setenv("FALLBACK_MODEL", "fm")
+
+    async def failing_translate(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        if response_model is LLMDetectTranslateOutput:
+            raise llm.LLMError("Translator unavailable")
+        return LLMTranslatedResponse(answer="x")
+
+    monkeypatch.setattr(llm, "_call_provider", failing_translate)
+    fail_res = client.post(
+        "/chat",
+        json={"question": "Water ni ela save cheyali?", "concern": "water", "language": "te"},
+    )
+    assert fail_res.status_code == 502
+    assert "translation failed" in fail_res.json()["error"].lower()

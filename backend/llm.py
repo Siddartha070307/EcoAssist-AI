@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -10,13 +11,19 @@ from pydantic import BaseModel, ValidationError
 from prompt_schema import (
     CLASSIFY_REWRITE_PROMPT,
     DEFAULT_SUGGESTED_QUESTIONS,
+    DETECT_TRANSLATE_PROMPT,
+    SDG_NAMES_BY_LANG,
     SYSTEM_PROMPT,
+    TRANSLATE_RESPONSE_PROMPT,
     ChatResponse,
     ConcernType,
     HistoryTurn,
     KnowledgeEntry,
+    LanguageType,
     LLMChatOutput,
     LLMClassifyOutput,
+    LLMDetectTranslateOutput,
+    LLMTranslatedResponse,
     SourceItem,
     build_chat_prompt,
 )
@@ -210,6 +217,199 @@ def _build_mock_response(
         sources=[SourceItem(id=entry.id, title=entry.title, url=entry.url) for entry in used],
         suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
         source="mock",
+    )
+
+
+MOCK_WORD_MAP = {
+    "ela": "how",
+    "cheyali": "do",
+    "cheyyali": "do",
+    "neellu": "water",
+    "ni": "",
+    "vidyut": "electricity",
+    "vyartha": "waste",
+    "kaise": "how",
+    "bachaye": "save",
+    "bachayen": "save",
+    "bachaen": "save",
+    "paani": "water",
+    "pani": "water",
+    "bijli": "electricity",
+    "kachra": "waste",
+    "kam": "reduce",
+    "kare": "do",
+    "karen": "do",
+    "karna": "do",
+    "hai": "",
+    "ko": "",
+    "namaste": "hello",
+    "namaskaram": "hello",
+    "dhanyavaad": "thanks",
+    "dhanyawad": "thanks",
+}
+
+MOCK_PHRASE_TRANSLATIONS: list[tuple[str, LanguageType, str]] = [
+    ("నీటిని", "te", "How can I save water at home?"),
+    ("నీరు", "te", "How can I save water at home?"),
+    ("విద్యుత్", "te", "How can I save electricity and lower my electricity bill?"),
+    ("రీసైక్లింగ్", "te", "How should I prepare items for recycling?"),
+    ("చెత్త", "te", "How can I cut down household waste?"),
+    ("నమస్కారం", "te", "hello"),
+    ("पानी", "hi", "How can I save water at home?"),
+    ("बिजली", "hi", "How can I save electricity and lower my electricity bill?"),
+    ("रीसाइक्लिंग", "hi", "How should I prepare items for recycling?"),
+    ("कचरा", "hi", "How can I cut down household waste?"),
+    ("नमस्ते", "hi", "hello"),
+]
+
+
+def _mock_detect_and_translate(
+    question: str,
+    selected_language: LanguageType,
+) -> tuple[LanguageType, str]:
+    if re.search(r"[\u0c00-\u0c7f]", question):
+        for marker, lang, eng in MOCK_PHRASE_TRANSLATIONS:
+            if lang == "te" and marker in question:
+                return "te", eng
+        return "te", question
+
+    if re.search(r"[\u0900-\u097f]", question):
+        for marker, lang, eng in MOCK_PHRASE_TRANSLATIONS:
+            if lang == "hi" and marker in question:
+                return "hi", eng
+        return "hi", question
+
+    tokens = re.findall(r"[a-zA-Z0-9]+", question.lower())
+    te_cues = {"ela", "cheyali", "cheyyali", "neellu", "ni", "vidyut", "namaskaram"}
+    hi_cues = {"kaise", "bachaye", "bachayen", "bachaen", "paani", "pani", "bijli", "kachra", "namaste", "dhanyavaad"}
+
+    if any(t in te_cues for t in tokens):
+        translated = " ".join(MOCK_WORD_MAP.get(t, t) for t in tokens).strip()
+        return "te", translated or question
+    if any(t in hi_cues for t in tokens):
+        translated = " ".join(MOCK_WORD_MAP.get(t, t) for t in tokens).strip()
+        return "hi", translated or question
+
+    if not tokens or all(
+        (not re.search(r"[aeiouy]", t) and len(t) >= 4)
+        or bool(re.search(r"[bcdfghjklmnpqrstvwxz]{6,}", t))
+        for t in tokens
+    ):
+        return selected_language, question
+
+    return "en", question
+
+
+async def detect_and_translate_to_english(
+    question: str,
+    selected_language: LanguageType,
+) -> tuple[LanguageType, str]:
+    """Detect the user question language and translate to English before retrieval."""
+    if _is_mock_mode():
+        return _mock_detect_and_translate(question, selected_language)
+
+    prompt = f"Selected UI language: {selected_language}\n<user_input>\n{question}\n</user_input>"
+    try:
+        result, _ = await _run_with_fallback(
+            prompt,
+            valid_ids=None,
+            system_prompt=DETECT_TRANSLATE_PROMPT,
+            response_model=LLMDetectTranslateOutput,
+        )
+    except LLMError as exc:
+        raise LLMError(f"Language detection or translation failed: {exc}") from exc
+
+    reply_lang: LanguageType = (
+        selected_language if result.detected_language == "unclear" else result.detected_language
+    )
+    return reply_lang, result.english_text
+
+
+def _mock_localize_text(text: str, target_lang: LanguageType) -> str:
+    if target_lang == "te":
+        return f"[తెలుగు] {text}"
+    if target_lang == "hi":
+        return f"[हिन्दी] {text}"
+    return text
+
+
+async def translate_chat_response(
+    response: ChatResponse,
+    target_lang: LanguageType,
+) -> ChatResponse:
+    """Translate response text fields into target_lang while keeping ids, urls, and titles unchanged."""
+    localized_breakdown = [
+        item.model_copy(
+            update={"name": SDG_NAMES_BY_LANG[target_lang].get(item.sdg, f"SDG {item.sdg}")}
+        )
+        for item in response.sdg_breakdown
+    ]
+
+    if target_lang == "en":
+        return response.model_copy(
+            update={"language": "en", "sdg_breakdown": localized_breakdown}
+        )
+
+    if _is_mock_mode():
+        return response.model_copy(
+            update={
+                "language": target_lang,
+                "answer": _mock_localize_text(response.answer, target_lang),
+                "recommendations": [
+                    _mock_localize_text(rec, target_lang) for rec in response.recommendations
+                ],
+                "suggested_questions": [
+                    _mock_localize_text(sq, target_lang) for sq in response.suggested_questions
+                ],
+                "sdg_breakdown": [
+                    item.model_copy(
+                        update={"reason": _mock_localize_text(item.reason, target_lang)}
+                    )
+                    for item in localized_breakdown
+                ],
+            }
+        )
+
+    payload = json.dumps(
+        {
+            "target_language": target_lang,
+            "answer": response.answer,
+            "recommendations": response.recommendations,
+            "suggested_questions": response.suggested_questions,
+            "sdg_reasons": [item.reason for item in localized_breakdown],
+        },
+        ensure_ascii=False,
+    )
+    try:
+        translated, _ = await _run_with_fallback(
+            payload,
+            valid_ids=None,
+            system_prompt=TRANSLATE_RESPONSE_PROMPT,
+            response_model=LLMTranslatedResponse,
+        )
+    except LLMError as exc:
+        raise LLMError(f"Failed to translate reply into {target_lang}: {exc}") from exc
+
+    if (
+        len(translated.recommendations) != len(response.recommendations)
+        or len(translated.suggested_questions) != len(response.suggested_questions)
+        or len(translated.sdg_reasons) != len(localized_breakdown)
+    ):
+        raise LLMError(
+            f"Translation returned mismatched field counts for {target_lang}; please try again."
+        )
+
+    return response.model_copy(
+        update={
+            "language": target_lang,
+            "answer": translated.answer,
+            "recommendations": translated.recommendations,
+            "suggested_questions": translated.suggested_questions,
+            "sdg_breakdown": [
+                item.model_copy(update={"reason": reason})
+                for item, reason in zip(localized_breakdown, translated.sdg_reasons)
+            ],
+        }
     )
 
 

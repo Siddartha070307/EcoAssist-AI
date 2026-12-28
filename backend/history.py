@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from prompt_schema import ChatResponse, ConcernType, HistoryTurn, SessionSummary
+from prompt_schema import ChatResponse, ConcernType, HistoryTurn, LanguageType, SessionSummary
 
 DEFAULT_DB_PATH = Path(__file__).parent / "ecoassist.db"
 
@@ -26,6 +26,7 @@ def init_db(db_path: str | None = None) -> None:
                 session_id TEXT NOT NULL,
                 question TEXT NOT NULL,
                 concern TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'en',
                 response_json TEXT NOT NULL,
                 timestamp TEXT NOT NULL
             )
@@ -36,6 +37,8 @@ def init_db(db_path: str | None = None) -> None:
         }
         if "turn_id" not in columns:
             conn.execute("ALTER TABLE chat_history ADD COLUMN turn_id TEXT")
+        if "language" not in columns:
+            conn.execute("ALTER TABLE chat_history ADD COLUMN language TEXT NOT NULL DEFAULT 'en'")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_history_turn_id ON chat_history (turn_id)"
         )
@@ -56,18 +59,19 @@ def save_turn(
     path = db_path or get_db_path()
     turn_id = str(uuid.uuid4())
     timestamp = datetime.now(timezone.utc).isoformat()
+    reply_lang: LanguageType = response.language or "en"
     stored_response = response.model_copy(
-        update={"session_id": session_id, "turn_id": turn_id}
+        update={"session_id": session_id, "turn_id": turn_id, "language": reply_lang}
     )
     response_json = stored_response.model_dump_json()
 
     with sqlite3.connect(path) as conn:
         conn.execute(
             """
-            INSERT INTO chat_history (turn_id, session_id, question, concern, response_json, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO chat_history (turn_id, session_id, question, concern, language, response_json, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (turn_id, session_id, question, concern, response_json, timestamp),
+            (turn_id, session_id, question, concern, reply_lang, response_json, timestamp),
         )
         conn.commit()
 
@@ -80,7 +84,7 @@ def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn
     with sqlite3.connect(path) as conn:
         rows = conn.execute(
             """
-            SELECT turn_id, session_id, question, concern, response_json, timestamp
+            SELECT turn_id, session_id, question, concern, language, response_json, timestamp
             FROM chat_history
             WHERE session_id = ?
             ORDER BY id ASC
@@ -91,8 +95,9 @@ def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn
     turns: list[HistoryTurn] = []
     for row in rows:
         turn_id = row[0] or str(uuid.uuid4())
-        parsed_response = ChatResponse.model_validate(json.loads(row[4])).model_copy(
-            update={"session_id": row[1], "turn_id": turn_id}
+        lang: LanguageType = row[4] if row[4] in {"en", "te", "hi"} else "en"
+        parsed_response = ChatResponse.model_validate(json.loads(row[5])).model_copy(
+            update={"session_id": row[1], "turn_id": turn_id, "language": lang}
         )
         turns.append(
             HistoryTurn(
@@ -100,8 +105,9 @@ def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn
                 session_id=row[1],
                 question=row[2],
                 concern=row[3],
+                language=lang,
                 response=parsed_response,
-                timestamp=row[5],
+                timestamp=row[6],
             )
         )
     return turns
