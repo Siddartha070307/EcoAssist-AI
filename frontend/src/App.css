@@ -810,3 +810,92 @@ button:disabled {
     transition: none !important;
   }
 }
+
+.sdg-print-only,
+.print-source-url {
+  display: none;
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .layout,
+  .main-pane,
+  .app-shell,
+  .thread {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .sidebar,
+  .drawer-backdrop,
+  .drawer-toggle,
+  .header-actions,
+  .confirm-bar,
+  .voice-notes,
+  .empty-state,
+  .status-banner,
+  .loading-bubble,
+  .composer-dock,
+  .concern-row,
+  .composer-form,
+  .btn-mic,
+  .btn-send,
+  .suggestions-section,
+  .sdg-all-details {
+    display: none !important;
+  }
+
+  .header {
+    padding: 0 0 10px;
+    margin-bottom: 14px;
+  }
+
+  .msg-row {
+    margin-bottom: 14px;
+  }
+
+  .bubble {
+    max-width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  .primary-sdg-card,
+  .sdg-bar-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .sdg-print-only {
+    display: flex !important;
+  }
+
+  .print-source-url {
+    display: inline !important;
+    font-size: 0.85em;
+    color: var(--text-muted);
+    word-break: break-all;
+  }
+
+  .source-list a {
+    text-decoration: none;
+    color: var(--text);
+  }
+}

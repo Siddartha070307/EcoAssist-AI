@@ -20,6 +20,7 @@ const UI_TEXT = {
     stop: "Stop",
     newChat: "New chat",
     clearHistory: "Clear history",
+    downloadPdf: "Download PDF",
     confirmClearQuestion: "Clear all saved turns for this chat?",
     confirmClearBtn: "Confirm clear",
     cancel: "Cancel",
@@ -85,6 +86,7 @@ const UI_TEXT = {
     stop: "ఆపండి",
     newChat: "కొత్త చాట్",
     clearHistory: "చరిత్రను తుడిచివేయండి",
+    downloadPdf: "PDF డౌన్‌లోడ్",
     confirmClearQuestion: "ఈ చాట్‌లో సేవ్ చేసిన అన్ని సందేశాలను తొలగించాలా?",
     confirmClearBtn: "తొలగింపును నిర్ధారించండి",
     cancel: "రద్దు చేయండి",
@@ -150,6 +152,7 @@ const UI_TEXT = {
     stop: "रोकें",
     newChat: "नई चैट",
     clearHistory: "इतिहास साफ़ करें",
+    downloadPdf: "PDF डाउनलोड",
     confirmClearQuestion: "क्या इस चैट के सभी सहेजे गए संदेश हटा दें?",
     confirmClearBtn: "हटाना पुष्टि करें",
     cancel: "रद्द करें",
@@ -868,6 +871,15 @@ export default function App() {
           >
             {ui.clearHistory}
           </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => window.print()}
+            disabled={messages.length === 0}
+          >
+            {ui.downloadPdf}
+          </button>
         </div>
       </header>
 
@@ -1029,33 +1041,67 @@ export default function App() {
                     )}
 
                     {Array.isArray(data.sdg_breakdown) && data.sdg_breakdown.length > 0 && (
-                      <details className="sdg-all-details">
-                        <summary className="sdg-all-toggle">{ui.seeAllMappedSdgs}</summary>
-                        <div className="sdg-breakdown">
-                          {Array.isArray(data.sdgs) && data.sdgs.length > 0 && (
-                            <div className="sdg-list">
-                              {data.sdgs.map((sdgNum) => {
-                                const meta = SDG_META[sdgNum] || {
-                                  name: `SDG ${sdgNum}`,
-                                  bg: "#0F6B5C",
-                                  color: "#FFFFFF",
-                                };
-                                const replyLang = data.language || "en";
-                                const localName =
-                                  SDG_NAMES_BY_LANG[replyLang]?.[sdgNum] || meta.name;
-                                return (
-                                  <span
-                                    key={sdgNum}
-                                    className="sdg-badge"
-                                    style={{ backgroundColor: meta.bg, color: meta.color }}
-                                  >
-                                    SDG {sdgNum} · {localName}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
+                      <>
+                        <details className="sdg-all-details">
+                          <summary className="sdg-all-toggle">{ui.seeAllMappedSdgs}</summary>
+                          <div className="sdg-breakdown">
+                            {Array.isArray(data.sdgs) && data.sdgs.length > 0 && (
+                              <div className="sdg-list">
+                                {data.sdgs.map((sdgNum) => {
+                                  const meta = SDG_META[sdgNum] || {
+                                    name: `SDG ${sdgNum}`,
+                                    bg: "#0F6B5C",
+                                    color: "#FFFFFF",
+                                  };
+                                  const replyLang = data.language || "en";
+                                  const localName =
+                                    SDG_NAMES_BY_LANG[replyLang]?.[sdgNum] || meta.name;
+                                  return (
+                                    <span
+                                      key={sdgNum}
+                                      className="sdg-badge"
+                                      style={{ backgroundColor: meta.bg, color: meta.color }}
+                                    >
+                                      SDG {sdgNum} · {localName}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
 
+                            {data.sdg_breakdown.map((item) => {
+                              const meta = SDG_META[item.sdg] || {
+                                name: `SDG ${item.sdg}`,
+                                bg: "#0F6B5C",
+                                color: "#FFFFFF",
+                              };
+                              const replyLang = data.language || "en";
+                              const localName =
+                                item.name || SDG_NAMES_BY_LANG[replyLang]?.[item.sdg] || meta.name;
+                              const widthPct = Math.min(Math.max(Number(item.percent) || 0, 0), 100);
+                              return (
+                                <div key={item.sdg} className="sdg-bar-item">
+                                  <div className="sdg-bar-top">
+                                    <span className="sdg-bar-name">
+                                      SDG {item.sdg} · {localName}
+                                    </span>
+                                    <span className="sdg-bar-pct">{item.percent}%</span>
+                                  </div>
+                                  <div className="sdg-bar-track" aria-hidden="true">
+                                    <div
+                                      className="sdg-bar-fill"
+                                      style={{ width: `${widthPct}%`, backgroundColor: meta.bg }}
+                                    />
+                                  </div>
+                                  <p className="sdg-bar-reason">{item.reason}</p>
+                                </div>
+                              );
+                            })}
+                            <p className="sdg-note">{ui.sdgNote}</p>
+                          </div>
+                        </details>
+
+                        <div className="sdg-breakdown sdg-print-only">
                           {data.sdg_breakdown.map((item) => {
                             const meta = SDG_META[item.sdg] || {
                               name: `SDG ${item.sdg}`,
@@ -1086,7 +1132,7 @@ export default function App() {
                           })}
                           <p className="sdg-note">{ui.sdgNote}</p>
                         </div>
-                      </details>
+                      </>
                     )}
                   </div>
                 )}
@@ -1100,9 +1146,12 @@ export default function App() {
                         return (
                           <li key={src.id}>
                             {href ? (
-                              <a href={href} target="_blank" rel="noopener noreferrer">
-                                {src.title}
-                              </a>
+                              <>
+                                <a href={href} target="_blank" rel="noopener noreferrer">
+                                  {src.title}
+                                </a>
+                                <span className="print-source-url"> ({href})</span>
+                              </>
                             ) : (
                               <span>{src.title}</span>
                             )}
@@ -1114,7 +1163,7 @@ export default function App() {
                 )}
 
                 {Array.isArray(data.suggested_questions) && data.suggested_questions.length > 0 && (
-                  <div className="reply-section">
+                  <div className="reply-section suggestions-section">
                     <h2>{ui.tryAsking}</h2>
                     <div className="suggestions">
                       {data.suggested_questions.map((sq, index) => (
