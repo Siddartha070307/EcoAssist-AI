@@ -208,8 +208,10 @@ async def generate_chat_answer(
         )
 
     answer = llm_output.answer
-    if redirect_prefix and not answer.startswith(redirect_prefix):
-        answer = f"{redirect_prefix}: {answer}"
+    if redirect_prefix:
+        normalized_start = answer.replace("\u2019", "'").lower()
+        if not normalized_start.startswith(redirect_prefix.lower()):
+            answer = f"{redirect_prefix}: {answer}"
 
     deduped_ids = list(dict.fromkeys(llm_output.used_ids))
     used_entries = [entry_by_id[eid] for eid in deduped_ids]

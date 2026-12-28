@@ -259,7 +259,7 @@ button:disabled {
 
 .msg-text {
   margin: 0;
-  white-space: pre-wrap;
+  white-space: pre-line;
 }
 
 .reply-section {

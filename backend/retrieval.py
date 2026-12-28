@@ -61,6 +61,70 @@ SUSTAINABILITY_TERMS = (
 
 FOLLOWUP_WORDS = {"that", "it", "this", "those", "these", "more", "else", "details"}
 
+SPELLING_VARIANTS = {
+    "recyling": "recycle",
+    "recylcing": "recycle",
+    "recicling": "recycle",
+    "recyle": "recycle",
+    "recyled": "recycle",
+    "recycling": "recycle",
+    "recycled": "recycle",
+    "recycles": "recycle",
+    "recyclable": "recycle",
+    "recyclables": "recycle",
+    "electricty": "electricity",
+    "electrcity": "electricity",
+    "electriciy": "electricity",
+    "eletricity": "electricity",
+    "enviroment": "environment",
+    "enviornment": "environment",
+    "environement": "environment",
+    "enviromental": "environment",
+    "environmental": "environment",
+    "sustainabilty": "sustainability",
+    "sustanability": "sustainability",
+    "sustinability": "sustainability",
+    "sustainble": "sustainable",
+    "conservaton": "conservation",
+    "consevration": "conservation",
+    "composting": "compost",
+    "composted": "compost",
+    "composts": "compost",
+    "saving": "save",
+    "saves": "save",
+    "saved": "save",
+    "reducing": "reduce",
+    "reduces": "reduce",
+    "reduced": "reduce",
+    "cutting": "cut",
+    "lowering": "lower",
+    "lowers": "lower",
+    "wasting": "waste",
+    "wastes": "waste",
+    "wasted": "waste",
+    "using": "use",
+    "uses": "use",
+    "used": "use",
+}
+
+
+def normalize_text(text: str) -> str:
+    """Normalize plurals and common sustainability spelling variants for TF-IDF."""
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    normalized: list[str] = []
+    for token in tokens:
+        word = SPELLING_VARIANTS.get(token, token)
+        if word == token and len(word) > 3:
+            if word.endswith("ies") and len(word) > 4:
+                word = word[:-3] + "y"
+            elif word.endswith(("ses", "xes", "zes", "ches", "shes")) and len(word) > 4:
+                word = word[:-2]
+            elif word.endswith("s") and not word.endswith(("ss", "us", "is")):
+                word = word[:-1]
+            word = SPELLING_VARIANTS.get(word, word)
+        normalized.append(word)
+    return " ".join(normalized)
+
 
 def _get_min_score() -> float:
     raw = os.getenv("MIN_SCORE", "0.12").strip()
@@ -100,10 +164,10 @@ class KnowledgeRetriever:
     def __init__(self, path: Path = KNOWLEDGE_PATH) -> None:
         self.entries = load_and_validate_knowledge(path)
         corpus = [
-            f"{entry.title} {entry.text} {' '.join(entry.keywords)}"
+            normalize_text(f"{entry.title} {' '.join(entry.keywords)} {entry.text}")
             for entry in self.entries
         ]
-        self.vectorizer = TfidfVectorizer(stop_words="english")
+        self.vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
         self.doc_matrix = self.vectorizer.fit_transform(corpus)
 
     def retrieve(
@@ -112,7 +176,7 @@ class KnowledgeRetriever:
         concern: ConcernType = "general",
         previous_question: str | None = None,
     ) -> list[KnowledgeEntry]:
-        search_query = _build_search_query(question, previous_question)
+        search_query = normalize_text(_build_search_query(question, previous_question))
         query_vec = self.vectorizer.transform([search_query])
         scores = cosine_similarity(query_vec, self.doc_matrix).flatten()
 
@@ -126,7 +190,7 @@ class KnowledgeRetriever:
                 ranked.append((boosted, entry))
 
         ranked.sort(key=lambda item: item[0], reverse=True)
-        return [entry for _, entry in ranked[:3]]
+        return [entry for _, entry in ranked[:4]]
 
 
 def _is_short_followup(question: str) -> bool:
@@ -142,7 +206,7 @@ def _build_search_query(question: str, previous_question: str | None) -> str:
 
 def is_sustainability_question(question: str, previous_question: str | None = None) -> bool:
     """Check whether the question (or follow-up context) relates to sustainability."""
-    text = _build_search_query(question, previous_question).lower()
+    text = normalize_text(_build_search_query(question, previous_question))
     return any(term in text for term in SUSTAINABILITY_TERMS)
 
 

@@ -19,23 +19,32 @@ Use ONLY the provided knowledge base entries to answer. Never invent statistics,
 Return ONLY valid JSON matching this exact schema:
 {
   "found": true,
-  "answer": "Simple English answer in 2-5 sentences based only on the entries.",
+  "answer": "Concise answer under 120 words.",
   "recommendations": [
-    "Short practical recommendation 1",
-    "Short practical recommendation 2",
-    "Short practical recommendation 3"
+    "Specific action 1",
+    "Specific action 2",
+    "Specific action 3"
   ],
   "used_ids": ["entry-id-1"],
   "suggested_questions": [
-    "Follow-up sustainability question 1?",
-    "Follow-up sustainability question 2?",
-    "Follow-up sustainability question 3?"
+    "Follow-up question answerable by the provided entries?",
+    "Follow-up question answerable by the provided entries?",
+    "Follow-up question answerable by the provided entries?"
   ]
 }
 
-Rules:
-- If the provided entries do not answer the question, set "found": false, explain politely in "answer" that the entries do not cover this question, set "recommendations": [], and set "used_ids": [].
-- When "found" is true: "answer" must be 2-5 simple sentences, "recommendations" must contain exactly 3 short practical tips based only on the entries, and "used_ids" must only include exact IDs from the provided entries.
+Answering rules:
+- Answer the exact question in the first sentence. No filler and no repeating the question.
+- Match the format to the question type:
+  - "what is": give a clear definition and one example from the entries.
+  - "types" or "methods": name each type/method on its own line with one brief line explaining it.
+  - "how do I": ALWAYS give short ordered steps on separate lines (1.\n2.\n3.).
+  - "why": explain the cause and effect.
+  - "compare": state the key differences clearly.
+- Keep "answer" under 120 words, in simple English, using newline characters (\\n) for lists or steps.
+- Use earlier conversation turns only to resolve references like "it" or "that".
+- Use ONLY the provided entries. If they answer only part of the question, answer that part and state briefly what isn't covered. If they don't answer the question at all, set "found": false, explain briefly why in "answer", and set "recommendations": [] and "used_ids": [].
+- When "found" is true: give 1 to 3 specific actions in "recommendations" tailored to the selected concern that do NOT repeat the answer, list only exact IDs used in "used_ids", and provide 3 "suggested_questions" that the provided entries can actually answer.
 - Do not include markdown fences or extra keys."""
 
 
@@ -135,8 +144,9 @@ class LLMChatOutput(BaseModel):
         if self.found:
             if not self.used_ids:
                 raise ValueError("used_ids must not be empty when found is true")
-            if len(self.recommendations) != 3:
-                raise ValueError("recommendations must contain exactly 3 items when found is true")
+            if not self.recommendations:
+                raise ValueError("recommendations must contain 1 to 3 items when found is true")
+            self.recommendations = self.recommendations[:3]
         return self
 
 
