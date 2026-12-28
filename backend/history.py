@@ -45,6 +45,18 @@ def init_db(db_path: str | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chat_history_session ON chat_history (session_id, id)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS turn_translations (
+                turn_id TEXT NOT NULL,
+                language TEXT NOT NULL,
+                question TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (turn_id, language)
+            )
+            """
+        )
         conn.commit()
 
 
@@ -113,10 +125,76 @@ def get_history(session_id: str, db_path: str | None = None) -> list[HistoryTurn
     return turns
 
 
-def clear_history(session_id: str, db_path: str | None = None) -> int:
-    """Delete all stored turns for a session and return deleted row count."""
+def get_cached_translation(
+    turn: HistoryTurn,
+    language: LanguageType,
+    db_path: str | None = None,
+) -> HistoryTurn | None:
+    """Return a cached translated turn if present, else None."""
     path = db_path or get_db_path()
     with sqlite3.connect(path) as conn:
+        row = conn.execute(
+            """
+            SELECT question, response_json
+            FROM turn_translations
+            WHERE turn_id = ? AND language = ?
+            """,
+            (turn.turn_id, language),
+        ).fetchone()
+
+    if not row:
+        return None
+
+    parsed_response = ChatResponse.model_validate(json.loads(row[1])).model_copy(
+        update={
+            "session_id": turn.session_id,
+            "turn_id": turn.turn_id,
+            "language": language,
+        }
+    )
+    return turn.model_copy(
+        update={
+            "question": row[0],
+            "language": language,
+            "response": parsed_response,
+            "translation_failed": False,
+        }
+    )
+
+
+def save_cached_translation(
+    turn_id: str,
+    language: LanguageType,
+    question: str,
+    response: ChatResponse,
+    db_path: str | None = None,
+) -> None:
+    """Cache a translated turn in SQLite without modifying chat_history."""
+    path = db_path or get_db_path()
+    created_at = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO turn_translations
+                (turn_id, language, question, response_json, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (turn_id, language, question, response.model_dump_json(), created_at),
+        )
+        conn.commit()
+
+
+def clear_history(session_id: str, db_path: str | None = None) -> int:
+    """Delete all stored turns (and cached translations) for a session."""
+    path = db_path or get_db_path()
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """
+            DELETE FROM turn_translations
+            WHERE turn_id IN (SELECT turn_id FROM chat_history WHERE session_id = ?)
+            """,
+            (session_id,),
+        )
         cursor = conn.execute(
             "DELETE FROM chat_history WHERE session_id = ?",
             (session_id,),

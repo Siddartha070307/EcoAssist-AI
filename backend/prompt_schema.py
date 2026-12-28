@@ -55,6 +55,9 @@ Return ONLY valid JSON matching this exact schema:
     "Specific action 3"
   ],
   "used_ids": ["entry-id-1"],
+  "why_sdgs": {
+    "6": "One simple sentence linking the user question to SDG 6 based only on the used entries."
+  },
   "suggested_questions": [
     "Follow-up question answerable by the provided entries?",
     "Follow-up question answerable by the provided entries?",
@@ -73,7 +76,7 @@ Answering rules:
 - Keep "answer" under 120 words, in simple English, using newline characters (\\n) for lists or steps.
 - Use earlier conversation turns only to resolve references like "it" or "that".
 - Use ONLY the provided entries. If they answer only part of the question, answer that part and state briefly what isn't covered. If they don't answer the question at all, set "found": false, explain briefly why in "answer", and set "recommendations": [] and "used_ids": [].
-- When "found" is true: give 1 to 3 short, specific actions in "recommendations" taken strictly from the used entries only (never invent or add new products, brands, tools, or outside advice) and tailored to the selected concern without repeating the answer; list only exact IDs used in "used_ids"; and provide 3 "suggested_questions" that the provided entries can actually answer.
+- When "found" is true: give 1 to 3 short, specific actions in "recommendations" taken strictly from the used entries only (never invent or add new products, brands, tools, or outside advice) and tailored to the selected concern without repeating the answer; list only exact IDs used in "used_ids"; in "why_sdgs", provide one simple English sentence for each SDG of the used entries linking the user's question to that goal based only on the used entries; and provide 3 "suggested_questions" that the provided entries can actually answer.
 - Do not include markdown fences or extra keys."""
 
 
@@ -126,7 +129,8 @@ Return ONLY valid JSON matching this exact schema:
   "answer": "natural everyday translation preserving line breaks",
   "recommendations": ["natural translation 1"],
   "suggested_questions": ["natural question 1"],
-  "sdg_reasons": ["natural reason 1"]
+  "sdg_reasons": ["natural reason 1"],
+  "why_this_question": "natural translation of why_this_question if present, else empty string"
 }
 
 Keep the exact same number of items in "recommendations", "suggested_questions", and "sdg_reasons" as provided in the input. Do not include markdown fences or extra keys."""
@@ -217,6 +221,42 @@ class SDGBreakdownItem(BaseModel):
     name: str = ""
 
 
+class SDGTranslation(BaseModel):
+    """Localized SDG metadata loaded from sdg_info.json."""
+
+    name: str = Field(..., min_length=1)
+    meaning: str = Field(..., min_length=1)
+    what_you_can_do: str = Field(..., min_length=1)
+
+    @field_validator("name", "meaning", "what_you_can_do")
+    @classmethod
+    def clean_sdg_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("SDG info text must not be empty")
+        return stripped
+
+
+class SDGInfoEntry(BaseModel):
+    """Schema for one SDG entry in sdg_info.json."""
+
+    sdg: int = Field(..., ge=1, le=17)
+    en: SDGTranslation
+    te: SDGTranslation
+    hi: SDGTranslation
+
+
+class PrimarySDGItem(BaseModel):
+    """Primary SDG highlight card attached to grounded answers."""
+
+    sdg: int
+    name: str
+    percent: int
+    meaning: str
+    why_this_question: str
+    what_you_can_do: str
+
+
 class ChatResponse(BaseModel):
     """Response payload for POST /chat."""
 
@@ -228,6 +268,7 @@ class ChatResponse(BaseModel):
     recommendations: list[str] = Field(default_factory=list)
     sdgs: list[int] = Field(default_factory=list)
     sdg_breakdown: list[SDGBreakdownItem] = Field(default_factory=list)
+    primary_sdg: PrimarySDGItem | None = None
     sources: list[SourceItem] = Field(default_factory=list)
     suggested_questions: list[str] = Field(default_factory=list)
     source: SourceType
@@ -252,6 +293,7 @@ class HistoryTurn(BaseModel):
     language: LanguageType = "en"
     response: ChatResponse
     timestamp: str
+    translation_failed: bool = False
 
 
 class LLMDetectTranslateOutput(BaseModel):
@@ -276,6 +318,7 @@ class LLMTranslatedResponse(BaseModel):
     recommendations: list[str] = Field(default_factory=list)
     suggested_questions: list[str] = Field(default_factory=list)
     sdg_reasons: list[str] = Field(default_factory=list)
+    why_this_question: str = ""
 
     @field_validator("answer")
     @classmethod
@@ -285,10 +328,62 @@ class LLMTranslatedResponse(BaseModel):
             raise ValueError("translated answer must not be empty")
         return stripped
 
+    @field_validator("why_this_question")
+    @classmethod
+    def clean_why_question(cls, value: str) -> str:
+        return value.strip()
+
     @field_validator("recommendations", "suggested_questions", "sdg_reasons")
     @classmethod
     def clean_translated_lists(cls, value: list[str]) -> list[str]:
         return [item.strip() for item in value if item and item.strip()]
+
+
+class LLMTranslatedTurn(BaseModel):
+    """Validated JSON structure returned by stored history turn translation."""
+
+    question: str = Field(..., min_length=1)
+    answer: str = Field(..., min_length=1)
+    recommendations: list[str] = Field(default_factory=list)
+    suggested_questions: list[str] = Field(default_factory=list)
+    sdg_reasons: list[str] = Field(default_factory=list)
+    why_this_question: str = ""
+
+    @field_validator("question", "answer")
+    @classmethod
+    def clean_required_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("translated text must not be empty")
+        return stripped
+
+    @field_validator("why_this_question")
+    @classmethod
+    def clean_turn_why(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("recommendations", "suggested_questions", "sdg_reasons")
+    @classmethod
+    def clean_turn_lists(cls, value: list[str]) -> list[str]:
+        return [item.strip() for item in value if item and item.strip()]
+
+
+TRANSLATE_TURN_PROMPT = """Translate the stored sustainability conversation turn into the requested target language.
+Target language rules:
+- "en": simple, natural English.
+- "te": simple, natural, everyday Telugu in Telugu script (తెలుగు). Never translate word-for-word; keep terms accessible.
+- "hi": simple, natural, everyday Hindi in Devanagari script (हिन्दी). Never translate word-for-word; keep terms accessible.
+
+Preserve facts, numbers, line breaks, and meaning.
+Return JSON with ONLY these keys:
+- "question": string (translated user question)
+- "answer": string
+- "recommendations": array of strings (same item count and order)
+- "suggested_questions": array of strings (same item count and order)
+- "sdg_reasons": array of strings (same item count and order as input sdg_reasons)
+- "why_this_question": string (translated primary SDG link sentence if provided, else "")
+
+Return valid JSON only."""
 
 
 class LLMClassifyOutput(BaseModel):
@@ -310,6 +405,7 @@ class LLMChatOutput(BaseModel):
     answer: str = Field(..., min_length=1)
     recommendations: list[str] = Field(default_factory=list)
     used_ids: list[str] = Field(default_factory=list)
+    why_sdgs: dict[str, str] = Field(default_factory=dict)
     suggested_questions: list[str] = Field(default_factory=list)
 
     @field_validator("answer")
@@ -324,6 +420,15 @@ class LLMChatOutput(BaseModel):
     @classmethod
     def clean_string_list(cls, value: list[str]) -> list[str]:
         return [item.strip() for item in value if item and item.strip()]
+
+    @field_validator("why_sdgs")
+    @classmethod
+    def clean_why_sdgs(cls, value: dict[str, str]) -> dict[str, str]:
+        return {
+            str(k).strip(): v.strip()
+            for k, v in value.items()
+            if str(k).strip() and v and v.strip()
+        }
 
     @model_validator(mode="after")
     def validate_grounded_answer(self) -> "LLMChatOutput":
@@ -344,7 +449,10 @@ def build_chat_prompt(
 ) -> str:
     """Build prompt containing only retrieved entries, concern, last 4 turns, and user question."""
     entries_block = "\n\n".join(
-        f"ID: {entry.id}\nTopic: {entry.topic}\nTitle: {entry.title}\nContent: {entry.text}"
+        (
+            f"ID: {entry.id}\nTopic: {entry.topic}\nTitle: {entry.title}\n"
+            f"SDGs: {', '.join(str(s) for s in entry.sdgs)}\nContent: {entry.text}"
+        )
         for entry in entries
     )
 

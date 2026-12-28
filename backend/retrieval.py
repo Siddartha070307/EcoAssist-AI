@@ -8,9 +8,20 @@ from pydantic import TypeAdapter, ValidationError
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from prompt_schema import SDG_NAMES_BY_LANG, ConcernType, KnowledgeEntry, SDGBreakdownItem
+from prompt_schema import (
+    SDG_NAMES_BY_LANG,
+    ConcernType,
+    KnowledgeEntry,
+    LanguageType,
+    PrimarySDGItem,
+    SDGBreakdownItem,
+    SDGInfoEntry,
+    SDGTranslation,
+)
 
 KNOWLEDGE_PATH = Path(__file__).parent / "knowledge.json"
+SDG_INFO_PATH = Path(__file__).parent / "sdg_info.json"
+REQUIRED_SDGS = {4, 6, 7, 11, 12, 13}
 CONCERN_BOOST = 1.35
 
 SUSTAINABILITY_TERMS = (
@@ -159,6 +170,48 @@ def load_and_validate_knowledge(path: Path = KNOWLEDGE_PATH) -> list[KnowledgeEn
     return entries
 
 
+def load_and_validate_sdg_info(path: Path = SDG_INFO_PATH) -> dict[int, SDGInfoEntry]:
+    """Load and validate sdg_info.json for required SDGs and languages."""
+    if not path.exists():
+        raise RuntimeError(f"SDG info file not found: {path}")
+
+    try:
+        raw_data = json.loads(path.read_text(encoding="utf-8"))
+        entries = TypeAdapter(list[SDGInfoEntry]).validate_python(raw_data)
+    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+        raise RuntimeError(f"Invalid SDG info ({path}): {exc}") from exc
+
+    by_sdg: dict[int, SDGInfoEntry] = {}
+    for entry in entries:
+        if entry.sdg in by_sdg:
+            raise RuntimeError(f"Duplicate SDG in sdg_info.json: {entry.sdg}")
+        by_sdg[entry.sdg] = entry
+
+    missing = REQUIRED_SDGS - set(by_sdg.keys())
+    if missing:
+        raise RuntimeError(f"sdg_info.json missing required SDGs: {sorted(missing)}")
+
+    return by_sdg
+
+
+SDG_INFO_BY_NUM: dict[int, SDGInfoEntry] = load_and_validate_sdg_info()
+
+
+def get_sdg_info(sdg: int, language: LanguageType = "en") -> SDGTranslation:
+    """Return localized name, meaning, and what_you_can_do for an SDG number."""
+    entry = SDG_INFO_BY_NUM.get(sdg)
+    if entry is not None:
+        return getattr(entry, language)
+    fallback_name = SDG_NAMES_BY_LANG.get(language, SDG_NAMES_BY_LANG["en"]).get(
+        sdg, f"SDG {sdg}"
+    )
+    return SDGTranslation(
+        name=fallback_name,
+        meaning=f"{fallback_name} promotes practical sustainable habits.",
+        what_you_can_do="Apply simple daily conservation steps at home.",
+    )
+
+
 class KnowledgeRetriever:
     """TF-IDF cosine similarity retriever over knowledge.json."""
 
@@ -302,6 +355,65 @@ def calculate_sdg_breakdown(
         breakdown.append(SDGBreakdownItem(sdg=sdg, percent=percent, reason=best_reason, name=name))
 
     return breakdown
+
+
+def select_primary_sdg(
+    breakdown: list[SDGBreakdownItem],
+    top_retrieved_entry: KnowledgeEntry | None = None,
+) -> SDGBreakdownItem | None:
+    """Pick the highest-percent SDG; on a tie, prefer the SDG listed first in top_retrieved_entry."""
+    if not breakdown:
+        return None
+
+    top_order: dict[int, int] = {}
+    if top_retrieved_entry is not None:
+        sdg_seq = top_retrieved_entry.sdgs or [w.sdg for w in top_retrieved_entry.sdg_weights]
+        for idx, sdg in enumerate(sdg_seq):
+            top_order.setdefault(sdg, idx)
+
+    return min(
+        breakdown,
+        key=lambda item: (-item.percent, top_order.get(item.sdg, 10_000), item.sdg),
+    )
+
+
+def _fallback_why_this_question(
+    primary: SDGBreakdownItem,
+    used_entries: list[KnowledgeEntry],
+    language: LanguageType = "en",
+) -> str:
+    info = get_sdg_info(primary.sdg, language)
+    top_title = used_entries[0].title if used_entries else "this topic"
+    reason_clause = primary.reason.strip().rstrip(".")
+    return (
+        f'Your question connects to SDG {primary.sdg} ({info.name}) through "{top_title}" '
+        f"({reason_clause})."
+    )
+
+
+def build_primary_sdg(
+    breakdown: list[SDGBreakdownItem],
+    used_entries: list[KnowledgeEntry],
+    top_retrieved_entry: KnowledgeEntry | None = None,
+    language: LanguageType = "en",
+    why_sdgs: dict[str, str] | None = None,
+) -> PrimarySDGItem | None:
+    """Build the PrimarySDGItem in code using sdg_info.json and grounded entry links."""
+    selected = select_primary_sdg(breakdown, top_retrieved_entry)
+    if selected is None:
+        return None
+
+    info = get_sdg_info(selected.sdg, language)
+    custom_why = (why_sdgs or {}).get(str(selected.sdg), "").strip()
+    why_text = custom_why or _fallback_why_this_question(selected, used_entries, language)
+    return PrimarySDGItem(
+        sdg=selected.sdg,
+        name=info.name,
+        percent=selected.percent,
+        meaning=info.meaning,
+        why_this_question=why_text,
+        what_you_can_do=info.what_you_can_do,
+    )
 
 
 def _is_short_followup(question: str) -> bool:

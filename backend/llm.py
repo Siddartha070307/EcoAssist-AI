@@ -15,6 +15,7 @@ from prompt_schema import (
     SDG_NAMES_BY_LANG,
     SYSTEM_PROMPT,
     TRANSLATE_RESPONSE_PROMPT,
+    TRANSLATE_TURN_PROMPT,
     ChatResponse,
     ConcernType,
     HistoryTurn,
@@ -24,10 +25,17 @@ from prompt_schema import (
     LLMClassifyOutput,
     LLMDetectTranslateOutput,
     LLMTranslatedResponse,
+    LLMTranslatedTurn,
+    PrimarySDGItem,
     SourceItem,
     build_chat_prompt,
 )
-from retrieval import calculate_sdg_breakdown, is_sustainability_question
+from retrieval import (
+    build_primary_sdg,
+    calculate_sdg_breakdown,
+    get_sdg_info,
+    is_sustainability_question,
+)
 
 
 class LLMError(Exception):
@@ -232,12 +240,20 @@ def _build_mock_response(
             f"Based on {top.title}, here is simple guidance for your {concern} question. "
             f"{top.text}"
         )
+    breakdown = calculate_sdg_breakdown(used, scores_by_id)
+    primary_sdg = build_primary_sdg(
+        breakdown,
+        used,
+        entries[0] if entries else None,
+        language="en",
+    )
     return ChatResponse(
         type="answer",
         answer=answer,
         recommendations=recs,
         sdgs=sorted({sdg for entry in used for sdg in entry.sdgs}),
-        sdg_breakdown=calculate_sdg_breakdown(used, scores_by_id),
+        sdg_breakdown=breakdown,
+        primary_sdg=primary_sdg,
         sources=[SourceItem(id=entry.id, title=entry.title, url=entry.url) for entry in used],
         suggested_questions=DEFAULT_SUGGESTED_QUESTIONS,
         source="mock",
@@ -357,6 +373,26 @@ def _mock_localize_text(text: str, target_lang: LanguageType) -> str:
     return text
 
 
+def _localize_primary_sdg(
+    primary: PrimarySDGItem | None,
+    target_lang: LanguageType,
+    why_this_question: str | None = None,
+) -> PrimarySDGItem | None:
+    if primary is None:
+        return None
+    info = get_sdg_info(primary.sdg, target_lang)
+    return primary.model_copy(
+        update={
+            "name": info.name,
+            "meaning": info.meaning,
+            "what_you_can_do": info.what_you_can_do,
+            "why_this_question": (
+                why_this_question if why_this_question is not None else primary.why_this_question
+            ),
+        }
+    )
+
+
 async def translate_chat_response(
     response: ChatResponse,
     target_lang: LanguageType,
@@ -371,10 +407,23 @@ async def translate_chat_response(
 
     if target_lang == "en":
         return response.model_copy(
-            update={"language": "en", "sdg_breakdown": localized_breakdown}
+            update={
+                "language": "en",
+                "sdg_breakdown": localized_breakdown,
+                "primary_sdg": _localize_primary_sdg(response.primary_sdg, "en"),
+            }
         )
 
     if _is_mock_mode():
+        localized_primary = (
+            _localize_primary_sdg(
+                response.primary_sdg,
+                target_lang,
+                _mock_localize_text(response.primary_sdg.why_this_question, target_lang),
+            )
+            if response.primary_sdg is not None
+            else None
+        )
         return response.model_copy(
             update={
                 "language": target_lang,
@@ -391,6 +440,7 @@ async def translate_chat_response(
                     )
                     for item in localized_breakdown
                 ],
+                "primary_sdg": localized_primary,
             }
         )
 
@@ -401,6 +451,9 @@ async def translate_chat_response(
             "recommendations": response.recommendations,
             "suggested_questions": response.suggested_questions,
             "sdg_reasons": [item.reason for item in localized_breakdown],
+            "why_this_question": (
+                response.primary_sdg.why_this_question if response.primary_sdg else ""
+            ),
         },
         ensure_ascii=False,
     )
@@ -418,10 +471,17 @@ async def translate_chat_response(
         len(translated.recommendations) != len(response.recommendations)
         or len(translated.suggested_questions) != len(response.suggested_questions)
         or len(translated.sdg_reasons) != len(localized_breakdown)
+        or (response.primary_sdg is not None and not translated.why_this_question)
     ):
         raise LLMError(
             f"Translation returned mismatched field counts for {target_lang}; please try again."
         )
+
+    localized_primary = (
+        _localize_primary_sdg(response.primary_sdg, target_lang, translated.why_this_question)
+        if response.primary_sdg is not None
+        else None
+    )
 
     return response.model_copy(
         update={
@@ -433,6 +493,161 @@ async def translate_chat_response(
                 item.model_copy(update={"reason": reason})
                 for item, reason in zip(localized_breakdown, translated.sdg_reasons)
             ],
+            "primary_sdg": localized_primary,
+        }
+    )
+
+
+def _mock_translate_turn_text(text: str, target_lang: LanguageType) -> str:
+    stripped = text
+    for prefix in ("[తెలుగు] ", "[हिन्दी] ", "[English] "):
+        if stripped.startswith(prefix):
+            stripped = stripped[len(prefix) :]
+            break
+    if target_lang == "te":
+        return f"[తెలుగు] {stripped}"
+    if target_lang == "hi":
+        return f"[हिन्दी] {stripped}"
+    if stripped != text:
+        return stripped
+    return f"[English] {stripped}"
+
+
+async def translate_history_turn(
+    turn: HistoryTurn,
+    target_lang: LanguageType,
+) -> HistoryTurn:
+    """Translate a stored turn's text fields without retrieving or generating a new answer."""
+    localized_breakdown = [
+        item.model_copy(
+            update={"name": SDG_NAMES_BY_LANG[target_lang].get(item.sdg, f"SDG {item.sdg}")}
+        )
+        for item in turn.response.sdg_breakdown
+    ]
+
+    if turn.language == target_lang:
+        return turn.model_copy(
+            update={
+                "response": turn.response.model_copy(
+                    update={
+                        "language": target_lang,
+                        "sdg_breakdown": localized_breakdown,
+                        "primary_sdg": _localize_primary_sdg(
+                            turn.response.primary_sdg, target_lang
+                        ),
+                    }
+                ),
+                "translation_failed": False,
+            }
+        )
+
+    if _is_mock_mode():
+        localized_primary = (
+            _localize_primary_sdg(
+                turn.response.primary_sdg,
+                target_lang,
+                _mock_translate_turn_text(
+                    turn.response.primary_sdg.why_this_question, target_lang
+                ),
+            )
+            if turn.response.primary_sdg is not None
+            else None
+        )
+        updated_response = turn.response.model_copy(
+            update={
+                "language": target_lang,
+                "answer": _mock_translate_turn_text(turn.response.answer, target_lang),
+                "recommendations": [
+                    _mock_translate_turn_text(rec, target_lang)
+                    for rec in turn.response.recommendations
+                ],
+                "suggested_questions": [
+                    _mock_translate_turn_text(sq, target_lang)
+                    for sq in turn.response.suggested_questions
+                ],
+                "sdg_breakdown": [
+                    item.model_copy(
+                        update={"reason": _mock_translate_turn_text(item.reason, target_lang)}
+                    )
+                    for item in localized_breakdown
+                ],
+                "primary_sdg": localized_primary,
+            }
+        )
+        return turn.model_copy(
+            update={
+                "question": _mock_translate_turn_text(turn.question, target_lang),
+                "language": target_lang,
+                "response": updated_response,
+                "translation_failed": False,
+            }
+        )
+
+    payload = json.dumps(
+        {
+            "target_language": target_lang,
+            "question": turn.question,
+            "answer": turn.response.answer,
+            "recommendations": turn.response.recommendations,
+            "suggested_questions": turn.response.suggested_questions,
+            "sdg_reasons": [item.reason for item in localized_breakdown],
+            "why_this_question": (
+                turn.response.primary_sdg.why_this_question
+                if turn.response.primary_sdg
+                else ""
+            ),
+        },
+        ensure_ascii=False,
+    )
+    try:
+        translated, _ = await _run_with_fallback(
+            payload,
+            valid_ids=None,
+            system_prompt=TRANSLATE_TURN_PROMPT,
+            response_model=LLMTranslatedTurn,
+        )
+    except LLMError as exc:
+        raise LLMError(f"Failed to translate turn into {target_lang}: {exc}") from exc
+
+    if (
+        len(translated.recommendations) != len(turn.response.recommendations)
+        or len(translated.suggested_questions) != len(turn.response.suggested_questions)
+        or len(translated.sdg_reasons) != len(localized_breakdown)
+        or (turn.response.primary_sdg is not None and not translated.why_this_question)
+    ):
+        raise LLMError(
+            f"Turn translation returned mismatched field counts for {target_lang}."
+        )
+
+    localized_primary = (
+        _localize_primary_sdg(
+            turn.response.primary_sdg,
+            target_lang,
+            translated.why_this_question,
+        )
+        if turn.response.primary_sdg is not None
+        else None
+    )
+
+    updated_response = turn.response.model_copy(
+        update={
+            "language": target_lang,
+            "answer": translated.answer,
+            "recommendations": translated.recommendations,
+            "suggested_questions": translated.suggested_questions,
+            "sdg_breakdown": [
+                item.model_copy(update={"reason": reason})
+                for item, reason in zip(localized_breakdown, translated.sdg_reasons)
+            ],
+            "primary_sdg": localized_primary,
+        }
+    )
+    return turn.model_copy(
+        update={
+            "question": translated.question,
+            "language": target_lang,
+            "response": updated_response,
+            "translation_failed": False,
         }
     )
 
@@ -504,12 +719,21 @@ async def generate_chat_answer(
 
     deduped_ids = list(dict.fromkeys(llm_output.used_ids))
     used_entries = [entry_by_id[eid] for eid in deduped_ids]
+    breakdown = calculate_sdg_breakdown(used_entries, scores_by_id)
+    primary_sdg = build_primary_sdg(
+        breakdown,
+        used_entries,
+        entries[0] if entries else None,
+        language="en",
+        why_sdgs=llm_output.why_sdgs,
+    )
     return ChatResponse(
         type="answer",
         answer=llm_output.answer,
         recommendations=llm_output.recommendations[:3],
         sdgs=sorted({sdg for entry in used_entries for sdg in entry.sdgs}),
-        sdg_breakdown=calculate_sdg_breakdown(used_entries, scores_by_id),
+        sdg_breakdown=breakdown,
+        primary_sdg=primary_sdg,
         sources=[
             SourceItem(id=entry.id, title=entry.title, url=entry.url)
             for entry in used_entries

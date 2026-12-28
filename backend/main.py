@@ -12,16 +12,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from history import clear_history, get_history, get_sessions, init_db, save_turn
+from history import (
+    clear_history,
+    get_cached_translation,
+    get_history,
+    get_sessions,
+    init_db,
+    save_cached_translation,
+    save_turn,
+)
 from llm import (
     LLMError,
     classify_and_rewrite,
     detect_and_translate_to_english,
     generate_chat_answer,
     translate_chat_response,
+    translate_history_turn,
 )
 from prompt_schema import (
     DEFAULT_SUGGESTED_QUESTIONS,
+    SDG_NAMES_BY_LANG,
     ChatRequest,
     ChatResponse,
     ConcernType,
@@ -33,7 +43,9 @@ from retrieval import (
     build_conservation_query,
     detect_question_topics,
     detect_wasteful_topic,
+    get_sdg_info,
     load_and_validate_knowledge,
+    load_and_validate_sdg_info,
     retriever,
 )
 
@@ -77,6 +89,7 @@ REFUSAL_PATTERNS = (
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     load_and_validate_knowledge()
+    load_and_validate_sdg_info()
     init_db()
     yield
 
@@ -377,9 +390,68 @@ async def read_sessions() -> list[SessionSummary]:
 
 
 @app.get("/history/{session_id}", response_model=list[HistoryTurn])
-async def read_history(session_id: str) -> list[HistoryTurn]:
+async def read_history(
+    session_id: str,
+    language: LanguageType | None = None,
+) -> list[HistoryTurn]:
     init_db()
-    return get_history(session_id)
+    turns = get_history(session_id)
+    if language is None:
+        return turns
+
+    translated_turns: list[HistoryTurn] = []
+    for turn in turns:
+        if turn.language == language:
+            localized_breakdown = [
+                item.model_copy(
+                    update={"name": SDG_NAMES_BY_LANG[language].get(item.sdg, f"SDG {item.sdg}")}
+                )
+                for item in turn.response.sdg_breakdown
+            ]
+            localized_primary = turn.response.primary_sdg
+            if localized_primary is not None:
+                info = get_sdg_info(localized_primary.sdg, language)
+                localized_primary = localized_primary.model_copy(
+                    update={
+                        "name": info.name,
+                        "meaning": info.meaning,
+                        "what_you_can_do": info.what_you_can_do,
+                    }
+                )
+            translated_turns.append(
+                turn.model_copy(
+                    update={
+                        "response": turn.response.model_copy(
+                            update={
+                                "language": language,
+                                "sdg_breakdown": localized_breakdown,
+                                "primary_sdg": localized_primary,
+                            }
+                        ),
+                        "translation_failed": False,
+                    }
+                )
+            )
+            continue
+
+        cached = get_cached_translation(turn, language)
+        if cached is not None:
+            translated_turns.append(cached)
+            continue
+
+        try:
+            translated_turn = await translate_history_turn(turn, language)
+            save_cached_translation(
+                turn.turn_id,
+                language,
+                translated_turn.question,
+                translated_turn.response,
+            )
+            translated_turns.append(translated_turn)
+        except LLMError:
+            translated_turns.append(turn.model_copy(update={"translation_failed": True}))
+
+    return translated_turns
 
 
 @app.delete("/history/{session_id}")

@@ -13,8 +13,16 @@ from prompt_schema import (
     LLMClassifyOutput,
     LLMDetectTranslateOutput,
     LLMTranslatedResponse,
+    LLMTranslatedTurn,
+    SDGBreakdownItem,
 )
-from retrieval import calculate_sdg_breakdown, detect_question_topics, retriever
+from retrieval import (
+    calculate_sdg_breakdown,
+    detect_question_topics,
+    load_and_validate_sdg_info,
+    retriever,
+    select_primary_sdg,
+)
 
 
 @pytest.fixture
@@ -725,3 +733,254 @@ def test_topic_scoping_and_sdg_only_from_used_entries(client, monkeypatch):
     assert refused_res.status_code == 200
     assert refused_res.json()["type"] == "refused"
     assert refused_res.json()["language"] == "te"
+
+
+def test_history_language_switching_caching_and_failure(client, tmp_path, monkeypatch):
+    # Create an English turn in mock mode
+    chat_res = client.post(
+        "/chat",
+        json={
+            "session_id": "lang-switch-sess",
+            "question": "How can I save water at home?",
+            "concern": "water",
+            "language": "en",
+        },
+    )
+    assert chat_res.status_code == 200
+    orig = chat_res.json()
+
+    # Switch to live translation mode using a fake _call_provider
+    monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("PRIMARY_API_URL", "https://primary.example/v1/chat/completions")
+    monkeypatch.setenv("PRIMARY_API_KEY", "pk")
+    monkeypatch.setenv("PRIMARY_MODEL", "pm")
+    monkeypatch.setenv("FALLBACK_API_URL", "https://fallback.example/v1/chat/completions")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fk")
+    monkeypatch.setenv("FALLBACK_MODEL", "fm")
+
+    call_models = []
+    should_fail = {"hi": True}
+
+    async def fake_turn_translator(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        call_models.append(response_model)
+        payload = json.loads(user_content)
+        target = payload["target_language"]
+        if should_fail.get(target):
+            raise llm.LLMError("Translation service down")
+        return LLMTranslatedTurn(
+            question="ఇంట్లో నీటిని ఎలా ఆదా చేయాలి?",
+            answer="ఇంట్లో నీటిని ఆదా చేయడానికి లీకయ్యే కుళాయిలను వెంటనే బాగు చేయండి.",
+            recommendations=[f"టిప్ {i + 1}" for i in range(len(payload["recommendations"]))],
+            suggested_questions=[f"ప్రశ్న {i + 1}" for i in range(len(payload["suggested_questions"]))],
+            sdg_reasons=[f"కారణం {i + 1}" for i in range(len(payload["sdg_reasons"]))],
+            why_this_question="ఈ ప్రశ్న ఇంట్లో నీటిని ఆదా చేయడానికి సంబంధించినది.",
+        )
+
+    monkeypatch.setattr(llm, "_call_provider", fake_turn_translator)
+
+    # First request in Telugu translates stored text once without re-running retrieval/answer LLM
+    te_res = client.get("/history/lang-switch-sess?language=te")
+    assert te_res.status_code == 200
+    te_turns = te_res.json()
+    assert len(te_turns) == 1
+    te_turn = te_turns[0]
+    assert te_turn["turn_id"] == orig["turn_id"]
+    assert te_turn["language"] == "te"
+    assert te_turn["translation_failed"] is False
+    assert te_turn["question"] == "ఇంట్లో నీటిని ఎలా ఆదా చేయాలి?"
+    assert te_turn["response"]["language"] == "te"
+    assert te_turn["response"]["sources"] == orig["sources"]
+    assert te_turn["response"]["sdgs"] == orig["sdgs"]
+    assert [
+        (b["sdg"], b["percent"]) for b in te_turn["response"]["sdg_breakdown"]
+    ] == [(b["sdg"], b["percent"]) for b in orig["sdg_breakdown"]]
+    assert te_turn["response"]["sdg_breakdown"][0]["name"] == "స్వచ్ఛమైన నీరు మరియు పారిశుధ్యం"
+    assert te_turn["response"]["sdg_breakdown"][0]["reason"] == "కారణం 1"
+    assert te_turn["response"]["primary_sdg"]["sdg"] == orig["primary_sdg"]["sdg"]
+    assert te_turn["response"]["primary_sdg"]["percent"] == orig["primary_sdg"]["percent"]
+    assert te_turn["response"]["primary_sdg"]["name"] == "స్వచ్ఛమైన నీరు మరియు పారిశుధ్యం"
+    assert te_turn["response"]["primary_sdg"]["why_this_question"] == "ఈ ప్రశ్న ఇంట్లో నీటిని ఆదా చేయడానికి సంబంధించినది."
+    assert call_models == [LLMTranslatedTurn]
+
+    # Second request in Telugu reads from SQLite cache with no extra LLM call
+    te_cached = client.get("/history/lang-switch-sess?language=te")
+    assert te_cached.status_code == 200
+    assert te_cached.json() == te_turns
+    assert len(call_models) == 1
+
+    # Original stored English turn is never overwritten
+    raw_history = client.get("/history/lang-switch-sess").json()
+    assert raw_history[0]["language"] == "en"
+    assert raw_history[0]["question"] == "How can I save water at home?"
+    assert raw_history[0]["response"]["answer"] == orig["answer"]
+
+    # Translation failure returns original language turn with translation_failed=True
+    hi_fail = client.get("/history/lang-switch-sess?language=hi")
+    assert hi_fail.status_code == 200
+    hi_turns = hi_fail.json()
+    assert len(hi_turns) == 1
+    assert hi_turns[0]["language"] == "en"
+    assert hi_turns[0]["question"] == "How can I save water at home?"
+    assert hi_turns[0]["response"]["answer"] == orig["answer"]
+    assert hi_turns[0]["translation_failed"] is True
+
+    # Delete clears cached translations alongside chat_history
+    del_res = client.delete("/history/lang-switch-sess")
+    assert del_res.status_code == 200
+    db_file = tmp_path / "test_ecoassist.db"
+    with sqlite3.connect(db_file) as conn:
+        cached_count = conn.execute("SELECT COUNT(*) FROM turn_translations").fetchone()[0]
+    assert cached_count == 0
+
+
+def test_primary_sdg_selection_tiebreak_translation_and_legacy_turns(client, tmp_path, monkeypatch):
+    # sdg_info.json validates and provides en, te, hi content for SDGs 4, 6, 7, 11, 12, 13
+    sdg_map = load_and_validate_sdg_info()
+    assert set(sdg_map.keys()) == {4, 6, 7, 11, 12, 13}
+    for num in (4, 6, 7, 11, 12, 13):
+        for lang in ("en", "te", "hi"):
+            tr = getattr(sdg_map[num], lang)
+            assert tr.name and tr.meaning and tr.what_you_can_do
+
+    # Tie-breaker prefers the SDG listed first in the top retrieved entry
+    tied_breakdown = [
+        SDGBreakdownItem(sdg=6, percent=50, reason="Water saving"),
+        SDGBreakdownItem(sdg=12, percent=50, reason="Responsible use"),
+    ]
+    top_12_first = KnowledgeEntry(
+        id="e-12",
+        topic="waste",
+        title="Entry 12 first",
+        text="Test text",
+        keywords=["waste"],
+        sdgs=[12, 6],
+        url="",
+    )
+    top_6_first = KnowledgeEntry(
+        id="e-6",
+        topic="water",
+        title="Entry 6 first",
+        text="Test text",
+        keywords=["water"],
+        sdgs=[6, 12],
+        url="",
+    )
+    assert select_primary_sdg(tied_breakdown, top_12_first).sdg == 12
+    assert select_primary_sdg(tied_breakdown, top_6_first).sdg == 6
+
+    # Non-answer turns omit primary_sdg
+    greet_res = client.post("/chat", json={"question": "Hello!", "concern": "general"})
+    assert greet_res.status_code == 200
+    assert greet_res.json()["primary_sdg"] is None
+
+    # Mock mode answer builds primary_sdg and translates it in Hindi history view
+    ans_res = client.post(
+        "/chat",
+        json={
+            "session_id": "primary-sdg-sess",
+            "question": "How can I save water at home?",
+            "concern": "water",
+            "language": "en",
+        },
+    )
+    assert ans_res.status_code == 200
+    ans_data = ans_res.json()
+    assert ans_data["primary_sdg"] is not None
+    assert ans_data["primary_sdg"]["sdg"] == 6
+    assert ans_data["primary_sdg"]["percent"] == ans_data["sdg_breakdown"][0]["percent"]
+    assert ans_data["primary_sdg"]["meaning"] == sdg_map[6].en.meaning
+    assert ans_data["primary_sdg"]["what_you_can_do"] == sdg_map[6].en.what_you_can_do
+    assert ans_data["primary_sdg"]["why_this_question"]
+
+    hi_hist = client.get("/history/primary-sdg-sess?language=hi")
+    assert hi_hist.status_code == 200
+    hi_primary = hi_hist.json()[0]["response"]["primary_sdg"]
+    assert hi_primary["sdg"] == 6
+    assert hi_primary["percent"] == ans_data["primary_sdg"]["percent"]
+    assert hi_primary["name"] == sdg_map[6].hi.name
+    assert hi_primary["meaning"] == sdg_map[6].hi.meaning
+    assert hi_primary["what_you_can_do"] == sdg_map[6].hi.what_you_can_do
+    assert "[हिन्दी]" in hi_primary["why_this_question"]
+
+    # Older turns saved without primary_sdg still load in both raw and translated history
+    db_file = tmp_path / "test_ecoassist.db"
+    old_payload = json.dumps(
+        {
+            "session_id": "legacy-no-primary",
+            "turn_id": "legacy-np-1",
+            "language": "en",
+            "type": "answer",
+            "answer": "Take shorter showers.",
+            "recommendations": ["Turn off tap while brushing."],
+            "sdgs": [6],
+            "sdg_breakdown": [{"sdg": 6, "percent": 100, "reason": "Saves water", "name": "Clean Water & Sanitation"}],
+            "sources": [{"id": "water-home", "title": "Saving water at home", "url": ""}],
+            "suggested_questions": ["How can I fix leaks?"],
+            "source": "mock",
+        }
+    )
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO chat_history (turn_id, session_id, question, concern, language, response_json, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("legacy-np-1", "legacy-no-primary", "How to save water?", "water", "en", old_payload, "2026-01-01T00:00:00Z"),
+        )
+        conn.commit()
+
+    legacy_raw = client.get("/history/legacy-no-primary")
+    assert legacy_raw.status_code == 200
+    assert legacy_raw.json()[0]["response"]["primary_sdg"] is None
+
+    legacy_te = client.get("/history/legacy-no-primary?language=te")
+    assert legacy_te.status_code == 200
+    assert legacy_te.json()[0]["response"]["primary_sdg"] is None
+    assert legacy_te.json()[0]["response"]["sdg_breakdown"][0]["name"] == sdg_map[6].te.name
+
+    # Live LLM path: why_sdgs + Hindi translation of primary_sdg.why_this_question
+    monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("PRIMARY_API_URL", "https://primary.example/v1/chat/completions")
+    monkeypatch.setenv("PRIMARY_API_KEY", "pk")
+    monkeypatch.setenv("PRIMARY_MODEL", "pm")
+    monkeypatch.setenv("FALLBACK_API_URL", "https://fallback.example/v1/chat/completions")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fk")
+    monkeypatch.setenv("FALLBACK_MODEL", "fm")
+
+    async def fake_live_primary(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        if response_model is LLMDetectTranslateOutput:
+            return LLMDetectTranslateOutput(
+                detected_language="hi",
+                english_text="Which home appliances save electricity?",
+            )
+        if response_model is LLMChatOutput:
+            return LLMChatOutput(
+                found=True,
+                answer="Choose energy-efficient appliances.",
+                recommendations=["Choose efficient appliances."],
+                used_ids=["elec-appliance"],
+                why_sdgs={"7": "This question links efficient appliances to clean energy savings under SDG 7."},
+                suggested_questions=["How can I use LED bulbs?"],
+            )
+        return LLMTranslatedResponse(
+            answer="ऊर्जा बचाने वाले उपकरण चुनें।",
+            recommendations=["ऊर्जा बचाने वाले उपकरण चुनें।"],
+            suggested_questions=["LED बल्ब कैसे मदद करते हैं?"],
+            sdg_reasons=["ऊर्जा की बचत करता है।", "जलवायु प्रभाव कम करता है।"],
+            why_this_question="यह सवाल कम बिजली खर्च करने वाले उपकरणों को SDG 7 से जोड़ता है।",
+        )
+
+    monkeypatch.setattr(llm, "_call_provider", fake_live_primary)
+    live_res = client.post(
+        "/chat",
+        json={"question": "बिजली बचाने वाले उपकरण कौन से हैं?", "concern": "electricity", "language": "hi"},
+    )
+    assert live_res.status_code == 200
+    live_primary = live_res.json()["primary_sdg"]
+    assert live_primary["sdg"] == 7
+    assert live_primary["percent"] == 70
+    assert live_primary["name"] == sdg_map[7].hi.name
+    assert live_primary["meaning"] == sdg_map[7].hi.meaning
+    assert live_primary["what_you_can_do"] == sdg_map[7].hi.what_you_can_do
+    assert live_primary["why_this_question"] == "यह सवाल कम बिजली खर्च करने वाले उपकरणों को SDG 7 से जोड़ता है।"
