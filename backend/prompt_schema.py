@@ -73,7 +73,7 @@ Answering rules:
 - Keep "answer" under 120 words, in simple English, using newline characters (\\n) for lists or steps.
 - Use earlier conversation turns only to resolve references like "it" or "that".
 - Use ONLY the provided entries. If they answer only part of the question, answer that part and state briefly what isn't covered. If they don't answer the question at all, set "found": false, explain briefly why in "answer", and set "recommendations": [] and "used_ids": [].
-- When "found" is true: give 1 to 3 specific actions in "recommendations" tailored to the selected concern that do NOT repeat the answer, list only exact IDs used in "used_ids", and provide 3 "suggested_questions" that the provided entries can actually answer.
+- When "found" is true: give 1 to 3 short, specific actions in "recommendations" taken strictly from the used entries only (never invent or add new products, brands, tools, or outside advice) and tailored to the selected concern without repeating the answer; list only exact IDs used in "used_ids"; and provide 3 "suggested_questions" that the provided entries can actually answer.
 - Do not include markdown fences or extra keys."""
 
 
@@ -116,17 +116,17 @@ Rules:
 
 
 TRANSLATE_RESPONSE_PROMPT = """You are a translator for EcoAssist AI.
-Translate the given JSON text fields accurately into the requested target language.
-- If target_language is "te", write ONLY in natural Telugu using Telugu script (తెలుగు).
-- If target_language is "hi", write ONLY in natural Hindi using Devanagari script (हिन्दी).
-- Keep numbers, SDG numbers, and meaning accurate. Never invent statistics or extra items.
+Rewrite the given JSON text fields into simple, natural, everyday language that people actually speak at home — NOT word-for-word or stiff literal translation.
+- If target_language is "te", write ONLY in simple, natural, everyday Telugu using Telugu script (తెలుగు), avoiding heavy bookish/Sanskritized phrasing.
+- If target_language is "hi", write ONLY in simple, natural, everyday Hindi using Devanagari script (हिन्दी), avoiding heavy formal or word-for-word literal phrasing.
+- Keep numbers, SDG numbers, line breaks, and factual meaning accurate. Never invent statistics, products, or extra items.
 
 Return ONLY valid JSON matching this exact schema:
 {
-  "answer": "translated answer preserving line breaks",
-  "recommendations": ["translated item 1"],
-  "suggested_questions": ["translated question 1"],
-  "sdg_reasons": ["translated reason 1"]
+  "answer": "natural everyday translation preserving line breaks",
+  "recommendations": ["natural translation 1"],
+  "suggested_questions": ["natural question 1"],
+  "sdg_reasons": ["natural reason 1"]
 }
 
 Keep the exact same number of items in "recommendations", "suggested_questions", and "sdg_reasons" as provided in the input. Do not include markdown fences or extra keys."""

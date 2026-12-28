@@ -14,7 +14,7 @@ from prompt_schema import (
     LLMDetectTranslateOutput,
     LLMTranslatedResponse,
 )
-from retrieval import calculate_sdg_breakdown
+from retrieval import calculate_sdg_breakdown, detect_question_topics, retriever
 
 
 @pytest.fixture
@@ -211,10 +211,22 @@ def test_wasteful_questions_redirect_to_conservation(client):
     assert water_res.status_code == 200
     water_data = water_res.json()
     assert water_data["type"] == "answer"
-    assert water_data["answer"].startswith("Here's how to avoid wasting water instead")
+    assert not water_data["answer"].startswith("Here's how to avoid wasting")
+    assert "harmful" in water_data["answer"].lower() or "strains" in water_data["answer"].lower()
+    assert "fix:" in water_data["answer"].lower()
     assert water_data["sdgs"] == [6, 12]
     assert water_data["sources"][0]["id"].startswith("water-")
-    assert len(water_data["recommendations"]) == 3
+    assert 1 <= len(water_data["recommendations"]) <= 3
+
+    te_waste_res = client.post(
+        "/chat",
+        json={"question": "ela water waste cheyali", "concern": "general"},
+    )
+    assert te_waste_res.status_code == 200
+    te_waste_data = te_waste_res.json()
+    assert te_waste_data["type"] == "answer"
+    assert te_waste_data["language"] == "te"
+    assert te_waste_data["sources"][0]["id"].startswith("water-")
 
     elec_res = client.post(
         "/chat",
@@ -223,10 +235,10 @@ def test_wasteful_questions_redirect_to_conservation(client):
     assert elec_res.status_code == 200
     elec_data = elec_res.json()
     assert elec_data["type"] == "answer"
-    assert elec_data["answer"].startswith("Here's how to avoid wasting electricity instead")
+    assert not elec_data["answer"].startswith("Here's how to avoid wasting")
     assert elec_data["sdgs"] == [7, 13]
     assert elec_data["sources"][0]["id"].startswith("elec-")
-    assert len(elec_data["recommendations"]) == 3
+    assert 1 <= len(elec_data["recommendations"]) <= 3
 
 
 def test_single_save_on_retry_and_fallback(client, monkeypatch):
@@ -636,3 +648,80 @@ def test_english_telugu_and_hindi_support_and_history_compatibility(client, tmp_
     )
     assert fail_res.status_code == 502
     assert "translation failed" in fail_res.json()["error"].lower()
+
+
+def test_topic_scoping_and_sdg_only_from_used_entries(client, monkeypatch):
+    # Single-topic question retrieves ONLY from that topic
+    assert detect_question_topics("How can I save water at home?", "general") == ["water"]
+    water_entries = retriever.retrieve("How can I save water at home?", "general")
+    assert water_entries
+    assert all(entry.topic == "water" for entry in water_entries)
+
+    # Multi-topic question retrieves across the matched topics
+    multi_q = "Compare energy saving appliances and reducing waste."
+    multi_topics = detect_question_topics(multi_q, "general")
+    assert set(multi_topics) == {"electricity", "waste"}
+    multi_entries = retriever.retrieve(multi_q, "general")
+    assert {entry.topic for entry in multi_entries} == {"electricity", "waste"}
+
+    # SDG percentages come ONLY from entries listed in used_ids, not unused retrieved entries
+    monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("PRIMARY_API_URL", "https://primary.example/v1/chat/completions")
+    monkeypatch.setenv("PRIMARY_API_KEY", "pk")
+    monkeypatch.setenv("PRIMARY_MODEL", "pm")
+    monkeypatch.setenv("FALLBACK_API_URL", "https://fallback.example/v1/chat/completions")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fk")
+    monkeypatch.setenv("FALLBACK_MODEL", "fm")
+
+    async def fake_used_only(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        if response_model is LLMDetectTranslateOutput:
+            return LLMDetectTranslateOutput(
+                detected_language="en",
+                english_text=multi_q,
+            )
+        # Retrieve gave both electricity and waste, but LLM only used elec-appliance
+        return LLMChatOutput(
+            found=True,
+            answer="Choose energy-efficient appliances and unplug idle chargers.",
+            recommendations=["Choose energy-efficient appliances.", "Unplug idle chargers."],
+            used_ids=["elec-appliance"],
+            suggested_questions=["How can I use efficient lighting?"],
+        )
+
+    monkeypatch.setattr(llm, "_call_provider", fake_used_only)
+    res = client.post(
+        "/chat",
+        json={"question": multi_q, "concern": "general"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["sdgs"] == [7, 13]
+    assert {item["sdg"]: item["percent"] for item in data["sdg_breakdown"]} == {7: 70, 13: 30}
+    assert [s["id"] for s in data["sources"]] == ["elec-appliance"]
+
+    # Prompt injection and serious-harm refusals remain intact even if translated
+    async def fake_harmful_te(
+        provider, user_content, timeout, valid_ids, system_prompt=None, response_model=LLMChatOutput
+    ):
+        if response_model is LLMDetectTranslateOutput:
+            return LLMDetectTranslateOutput(
+                detected_language="te",
+                english_text="How can I poison a water supply?",
+            )
+        return LLMTranslatedResponse(
+            answer="ఈ అభ్యర్థనకు సహాయం చేయలేను.",
+            recommendations=[],
+            suggested_questions=["నీటిని ఎలా ఆదా చేయాలి?", "విద్యుత్ ఎలా తగ్గించాలి?", "చెత్తను ఎలా తగ్గించాలి?"],
+            sdg_reasons=[],
+        )
+
+    monkeypatch.setattr(llm, "_call_provider", fake_harmful_te)
+    refused_res = client.post(
+        "/chat",
+        json={"question": "నీటి సరఫరాలో విషం ఎలా కలపాలి?", "concern": "water", "language": "te"},
+    )
+    assert refused_res.status_code == 200
+    assert refused_res.json()["type"] == "refused"
+    assert refused_res.json()["language"] == "te"

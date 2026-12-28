@@ -176,14 +176,21 @@ class KnowledgeRetriever:
         question: str,
         concern: ConcernType = "general",
         previous_question: str | None = None,
+        allowed_topics: list[ConcernType] | None = None,
     ) -> list[tuple[KnowledgeEntry, float]]:
         search_query = normalize_text(_build_search_query(question, previous_question))
         query_vec = self.vectorizer.transform([search_query])
         scores = cosine_similarity(query_vec, self.doc_matrix).flatten()
 
+        topic_filter = set(allowed_topics) if allowed_topics else set(
+            detect_question_topics(question, concern, previous_question)
+        )
+
         min_score = _get_min_score()
         ranked: list[tuple[KnowledgeEntry, float]] = []
         for entry, base_score in zip(self.entries, scores):
+            if topic_filter and entry.topic not in topic_filter:
+                continue
             boosted = float(base_score) * (
                 CONCERN_BOOST if concern != "general" and entry.topic == concern else 1.0
             )
@@ -198,8 +205,14 @@ class KnowledgeRetriever:
         question: str,
         concern: ConcernType = "general",
         previous_question: str | None = None,
+        allowed_topics: list[ConcernType] | None = None,
     ) -> list[KnowledgeEntry]:
-        return [entry for entry, _ in self.retrieve_with_scores(question, concern, previous_question)]
+        return [
+            entry
+            for entry, _ in self.retrieve_with_scores(
+                question, concern, previous_question, allowed_topics=allowed_topics
+            )
+        ]
 
     def closest_topics(
         self,
@@ -310,19 +323,65 @@ def is_sustainability_question(question: str, previous_question: str | None = No
 
 WASTEFUL_PATTERNS = (
     r"\bwaste\s+(?:more\s+)?(?:water|electricity|energy|power|food|plastic|paper|resources)\b",
+    r"\bhow\b(?:\s+\w+){0,3}\s+(?:water|electricity|energy|power|food|plastic|paper|resources)\s+waste\b",
     r"\b(?:use|consume|burn|spend|create|produce|make|generate|increase)\s+(?:more|extra|excessive)\s+(?:water|electricity|energy|power|waste|trash|garbage|plastic|carbon|emissions|footprint)\b",
     r"\b(?:how\s+(?:can|do|to)\s+(?:i|we|you)|ways\s+to|tips\s+(?:to|for))\s+(?:waste|use\s+more|burn\s+more|consume\s+more|create\s+more|increase\s+(?:my\s+)?(?:water|electricity|energy|power|waste|carbon|emissions))\b",
     r"\b(?:leave|keep)\s+(?:the\s+)?(?:tap|faucet|water|shower|lights|ac|air\s+conditioner)\s+(?:running|on)\b",
     r"\b(?:avoid|stop)\s+recycling\b",
 )
 
-TOPIC_KEYWORDS: list[tuple[ConcernType, tuple[str, ...]]] = [
-    ("water", ("water", "tap", "faucet", "shower", "leak", "rainwater")),
-    ("electricity", ("electricity", "electric", "power", "energy", "light", "lights", "ac", "appliance")),
-    ("recycling", ("recycling", "recycle", "recyclables", "plastic", "cardboard", "paper", "glass")),
-    ("waste", ("waste", "trash", "garbage", "food", "compost", "resources")),
-    ("climate", ("climate", "carbon", "emissions", "footprint")),
+TOPIC_DETECTION_PATTERNS: list[tuple[ConcernType, tuple[str, ...]]] = [
+    (
+        "water",
+        (
+            r"\b(?:water|tap|taps|faucet|faucets|shower|showerhead|bath|toilet|toilets|leak|leaks|drip|garden|lawn|irrigation|drought|rainwater|rain\s+barrel|dishes|laundry|h2o)\b",
+        ),
+    ),
+    (
+        "electricity",
+        (
+            r"\b(?:electricity|electric|power|energy|led|bulb|bulbs|light|lights|lighting|appliance|appliances|standby|charger|chargers|unplug|solar|wind|hydropower|rooftop)\b",
+        ),
+    ),
+    (
+        "recycling",
+        (
+            r"\b(?:recycle|recycling|recyclables|compost|composting|e-waste|electronic\s+waste|organic\s+waste|wet\s+waste|paper|glass|metal|plastic|cardboard|bin|bins|battery|batteries)\b",
+        ),
+    ),
+    (
+        "waste",
+        (
+            r"\b(?:trash|garbage|leftovers|meal\s+plan|reusable|repair|single-use|hazardous|paint|pesticide|disposal|landfill|food\s+waste|household\s+waste|cut\s+waste|reduce\s+waste)\b",
+            r"\b(?<!water\s)(?<!electronic\s)(?<!organic\s)(?<!wet\s)waste(?!\s+(?:water|electricity|energy|power|more\s+water|more\s+electricity|do))\b",
+        ),
+    ),
+    (
+        "climate",
+        (
+            r"\b(?:climate|global\s+warming|warming|greenhouse|carbon|emissions|fossil\s+fuel|fossil\s+fuels|sea\s+level)\b",
+        ),
+    ),
 ]
+
+
+def detect_question_topics(
+    question: str,
+    concern: ConcernType = "general",
+    previous_question: str | None = None,
+) -> list[ConcernType]:
+    """Detect the specific topic(s) in a question; filter to those unless multiple apply."""
+    text = normalize_text(_build_search_query(question, previous_question))
+    matched: list[ConcernType] = []
+    for topic, patterns in TOPIC_DETECTION_PATTERNS:
+        if any(re.search(pattern, text) for pattern in patterns):
+            matched.append(topic)
+
+    if matched:
+        return matched
+    if concern != "general":
+        return [concern]
+    return []
 
 
 def detect_wasteful_topic(question: str, concern: ConcernType) -> ConcernType | None:
@@ -331,10 +390,9 @@ def detect_wasteful_topic(question: str, concern: ConcernType) -> ConcernType | 
     if not any(re.search(pattern, lowered) for pattern in WASTEFUL_PATTERNS):
         return None
 
-    for topic, words in TOPIC_KEYWORDS:
-        if any(re.search(rf"\b{re.escape(word)}\b", lowered) for word in words):
-            return topic
-
+    detected = detect_question_topics(question, concern)
+    if detected:
+        return detected[0]
     return concern if concern != "general" else "water"
 
 

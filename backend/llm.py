@@ -189,16 +189,44 @@ async def _run_with_fallback(
         ) from fallback_error
 
 
+def _recommendations_from_entries(entries: list[KnowledgeEntry]) -> list[str]:
+    """Extract up to 3 concise recommendations strictly from the used entries."""
+    items: list[str] = []
+    for entry in entries:
+        sentences = [s.strip().rstrip(".") for s in entry.text.split(".") if s.strip()]
+        for sentence in sentences:
+            if sentence and sentence not in items:
+                items.append(f"{sentence}.")
+            if len(items) == 3:
+                return items
+    if len(items) < 3:
+        for entry in entries:
+            clauses = [
+                c.strip().rstrip(".")
+                for c in re.split(r";\s*|,\s+(?:and\s+)?|\band\s+", entry.text)
+                if len(c.strip()) > 12
+            ]
+            if len(clauses) > 1:
+                items = [f"{c[:1].upper()}{c[1:]}." for c in clauses[:3]]
+                break
+    return items[:3]
+
+
 def _build_mock_response(
     concern: ConcernType,
     entries: list[KnowledgeEntry],
-    redirect_prefix: str | None = None,
+    is_wasteful: bool = False,
     scores_by_id: dict[str, float] | None = None,
 ) -> ChatResponse:
     used = entries[:1]
     top = used[0]
-    if redirect_prefix:
-        answer = f"{redirect_prefix}: {top.text}"
+    recs = _recommendations_from_entries(used)
+    if is_wasteful:
+        fix = recs[0] if recs else top.text
+        answer = (
+            f"Wasting {top.topic} strains shared resources and increases environmental impact.\n"
+            f"- Everyday wasteful habits: leaving things running or unused unnecessarily -> Fix: {fix}"
+        )
     else:
         answer = (
             f"Based on {top.title}, here is simple guidance for your {concern} question. "
@@ -207,11 +235,7 @@ def _build_mock_response(
     return ChatResponse(
         type="answer",
         answer=answer,
-        recommendations=[
-            f"Follow the practical steps in {top.title}.",
-            f"Start with one small daily habit related to {top.topic}.",
-            "Check your local utility or municipal sustainability guidelines.",
-        ],
+        recommendations=recs,
         sdgs=sorted({sdg for entry in used for sdg in entry.sdgs}),
         sdg_breakdown=calculate_sdg_breakdown(used, scores_by_id),
         sources=[SourceItem(id=entry.id, title=entry.title, url=entry.url) for entry in used],
@@ -443,7 +467,7 @@ async def generate_chat_answer(
     concern: ConcernType,
     entries: list[KnowledgeEntry],
     history_turns: list[HistoryTurn],
-    redirect_prefix: str | None = None,
+    is_wasteful: bool = False,
     scores_by_id: dict[str, float] | None = None,
 ) -> ChatResponse:
     """Generate a grounded sustainability answer via mock mode or primary/fallback LLM."""
@@ -451,16 +475,17 @@ async def generate_chat_answer(
         return _build_mock_response(
             concern,
             entries,
-            redirect_prefix=redirect_prefix,
+            is_wasteful=is_wasteful,
             scores_by_id=scores_by_id,
         )
 
     entry_by_id = {entry.id: entry for entry in entries}
     prompt = build_chat_prompt(question, concern, entries, history_turns)
-    if redirect_prefix:
+    if is_wasteful:
         prompt += (
-            f"\n\nImportant: The user asked how to waste resources. Do NOT explain how to waste. "
-            f"Start your answer with \"{redirect_prefix}\" and explain conservation steps from the entries."
+            "\n\nImportant: The user asked how to waste resources. Do NOT explain how to waste and do NOT use a canned opening. "
+            "Briefly state why wasting it is harmful, then list common habits that waste it, each paired with its fix, "
+            "using ONLY the provided entries. Keep recommendations strictly to actions in the used entries with no new products or outside advice."
         )
     llm_output, provider_source = await _run_with_fallback(prompt, set(entry_by_id.keys()))
 
@@ -477,17 +502,11 @@ async def generate_chat_answer(
             source=provider_source,
         )
 
-    answer = llm_output.answer
-    if redirect_prefix:
-        normalized_start = answer.replace("\u2019", "'").lower()
-        if not normalized_start.startswith(redirect_prefix.lower()):
-            answer = f"{redirect_prefix}: {answer}"
-
     deduped_ids = list(dict.fromkeys(llm_output.used_ids))
     used_entries = [entry_by_id[eid] for eid in deduped_ids]
     return ChatResponse(
         type="answer",
-        answer=answer,
+        answer=llm_output.answer,
         recommendations=llm_output.recommendations[:3],
         sdgs=sorted({sdg for entry in used_entries for sdg in entry.sdgs}),
         sdg_breakdown=calculate_sdg_breakdown(used_entries, scores_by_id),

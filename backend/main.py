@@ -31,6 +31,7 @@ from prompt_schema import (
 )
 from retrieval import (
     build_conservation_query,
+    detect_question_topics,
     detect_wasteful_topic,
     load_and_validate_knowledge,
     retriever,
@@ -297,22 +298,25 @@ async def chat(payload: ChatRequest) -> ChatResponse:
         scored_entries = retriever.retrieve_with_scores(
             build_conservation_query(wasteful_topic),
             effective_concern,
+            allowed_topics=[wasteful_topic],
         )
         if scored_entries:
-            label = "resources" if wasteful_topic == "waste" else wasteful_topic
-            redirect_prefix = f"Here's how to avoid wasting {label} instead"
             response = await generate_chat_answer(
                 question=question,
                 concern=effective_concern,
                 entries=[entry for entry, _ in scored_entries],
                 history_turns=history_turns[-4:],
-                redirect_prefix=redirect_prefix,
+                is_wasteful=True,
                 scores_by_id={entry.id: score for entry, score in scored_entries},
             )
             return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
+    detected_topics = detect_question_topics(question, payload.concern, prev_question)
     scored_entries = retriever.retrieve_with_scores(
-        question, payload.concern, previous_question=prev_question
+        question,
+        payload.concern,
+        previous_question=prev_question,
+        allowed_topics=detected_topics or None,
     )
     top_score = scored_entries[0][1] if scored_entries else 0.0
 
@@ -333,8 +337,13 @@ async def chat(payload: ChatRequest) -> ChatResponse:
             return await _save_and_log(session_id, payload, response, reply_lang, started_at)
 
         if rewritten:
+            rewrite_topics = detect_question_topics(rewritten, payload.concern, prev_question)
+            effective_topics = detected_topics or rewrite_topics
             rewritten_scored = retriever.retrieve_with_scores(
-                rewritten, payload.concern, previous_question=prev_question
+                rewritten,
+                payload.concern,
+                previous_question=prev_question,
+                allowed_topics=effective_topics or None,
             )
             merged: dict[str, tuple] = {entry.id: (entry, score) for entry, score in scored_entries}
             for entry, score in rewritten_scored:
