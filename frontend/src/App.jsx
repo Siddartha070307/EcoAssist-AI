@@ -60,6 +60,9 @@ function hasSpeechSynthesis() {
 
 export default function App() {
   const [messages, setMessages] = useState([]);
+  const [sessions, setSessions] = useState([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [sessionId, setSessionId] = useState(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) || null;
@@ -99,6 +102,10 @@ export default function App() {
         window.speechSynthesis.cancel();
       }
     };
+  }, []);
+
+  useEffect(() => {
+    refreshSessions();
   }, []);
 
   useEffect(() => {
@@ -150,6 +157,50 @@ export default function App() {
       cancelled = true;
     };
   }, [sessionId]);
+
+  async function refreshSessions() {
+    if (!API_URL) return;
+    setSessionsLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/sessions`);
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data)) {
+        setSessions(data);
+      }
+    } catch {
+      // Keep existing list if backend is temporarily unreachable
+    } finally {
+      setSessionsLoading(false);
+    }
+  }
+
+  function formatSessionTime(iso) {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function handleSelectSession(targetId) {
+    if (loading || !targetId) return;
+    stopSpeaking();
+    setConfirmClear(false);
+    setFailedRequest(null);
+    setError("");
+    setDrawerOpen(false);
+    if (targetId === sessionId) return;
+    setSessionId(targetId);
+    try {
+      localStorage.setItem(STORAGE_KEY, targetId);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
 
   function stopSpeaking() {
     if (hasSpeechSynthesis()) {
@@ -260,6 +311,7 @@ export default function App() {
         },
       ]);
       speakReply(data);
+      refreshSessions();
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== pendingId));
       setQuestion(trimmed);
@@ -330,6 +382,7 @@ export default function App() {
       setMessages([]);
       setFailedRequest(null);
       setConfirmClear(false);
+      refreshSessions();
     } catch (err) {
       setError(
         err instanceof TypeError
@@ -406,12 +459,69 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
-      <header className="header">
-        <div className="brand">
-          <span className="brand-dot" aria-hidden="true" />
-          <h1>EcoAssist AI</h1>
+    <div className="layout">
+      {drawerOpen && (
+        <div
+          className="drawer-backdrop"
+          onClick={() => setDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside className={`sidebar ${drawerOpen ? "is-open" : ""}`} aria-label="Chat history">
+        <div className="sidebar-header">
+          <h2>History</h2>
+          <button
+            type="button"
+            className="btn-secondary drawer-close"
+            onClick={() => setDrawerOpen(false)}
+          >
+            Close
+          </button>
         </div>
+
+        <div className="session-list">
+          {sessionsLoading && sessions.length === 0 && (
+            <p className="sidebar-empty">Loading chats...</p>
+          )}
+
+          {!sessionsLoading && sessions.length === 0 && (
+            <p className="sidebar-empty">No saved chats yet.</p>
+          )}
+
+          {sessions.map((item) => (
+            <button
+              key={item.session_id}
+              type="button"
+              className={`session-item ${item.session_id === sessionId ? "is-active" : ""}`}
+              onClick={() => handleSelectSession(item.session_id)}
+              disabled={loading}
+            >
+              <span className="session-title">{item.title}</span>
+              <span className="session-meta">
+                {item.turn_count} {item.turn_count === 1 ? "turn" : "turns"}
+                {item.last_updated ? ` · ${formatSessionTime(item.last_updated)}` : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <div className="main-pane">
+        <div className="app-shell">
+          <header className="header">
+            <div className="brand">
+              <button
+                type="button"
+                className="btn-secondary drawer-toggle"
+                onClick={() => setDrawerOpen((prev) => !prev)}
+                aria-expanded={drawerOpen}
+              >
+                History
+              </button>
+              <span className="brand-dot" aria-hidden="true" />
+              <h1>EcoAssist AI</h1>
+            </div>
 
         <div className="header-actions">
           <button
@@ -559,6 +669,39 @@ export default function App() {
                         );
                       })}
                     </div>
+
+                    {Array.isArray(data.sdg_breakdown) && data.sdg_breakdown.length > 0 && (
+                      <div className="sdg-breakdown">
+                        {data.sdg_breakdown.map((item) => {
+                          const meta = SDG_META[item.sdg] || {
+                            name: `SDG ${item.sdg}`,
+                            bg: "#0F6B5C",
+                            color: "#FFFFFF",
+                          };
+                          const widthPct = Math.min(Math.max(Number(item.percent) || 0, 0), 100);
+                          return (
+                            <div key={item.sdg} className="sdg-bar-item">
+                              <div className="sdg-bar-top">
+                                <span className="sdg-bar-name">
+                                  SDG {item.sdg} · {meta.name}
+                                </span>
+                                <span className="sdg-bar-pct">{item.percent}%</span>
+                              </div>
+                              <div className="sdg-bar-track" aria-hidden="true">
+                                <div
+                                  className="sdg-bar-fill"
+                                  style={{ width: `${widthPct}%`, backgroundColor: meta.bg }}
+                                />
+                              </div>
+                              <p className="sdg-bar-reason">{item.reason}</p>
+                            </div>
+                          );
+                        })}
+                        <p className="sdg-note">
+                          Relevance share based on our source mapping, not measured impact
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -687,6 +830,8 @@ export default function App() {
           </div>
         </form>
       </footer>
+        </div>
+      </div>
     </div>
   );
 }
