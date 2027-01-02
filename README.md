@@ -1,6 +1,6 @@
 # EcoAssist AI
 
-Minimal FastAPI + React hackathon starter for **EcoAssist AI**, a sustainability awareness chatbot backed by TF-IDF retrieval over `knowledge.json`, SQLite session history, and an LLM wrapper with timeout, retry, fallback, and mock mode.
+EcoAssist AI is a retrieval-grounded sustainability assistant built with FastAPI, React, and OpenAI-compatible LLM APIs. It combines TF-IDF cosine retrieval (retrieval.py), Pydantic schema enforcement (prompt_schema.py), and automatic model fallback (llm.py) to deliver structured, cited recommendations without hallucinations.
 
 ## Structure
 
